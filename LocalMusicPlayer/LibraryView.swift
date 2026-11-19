@@ -1,0 +1,304 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct LibraryView: View {
+    @EnvironmentObject private var library: MusicLibrary
+    @EnvironmentObject private var engine: AudioEngine
+
+    @State private var showImporter = false
+    @State private var showPlayer = false
+    @State private var showFavoriteOnly = false
+    @State private var searchText = ""
+    @State private var showDeleteAllConfirm = false
+
+    var filteredTracks: [Track] {
+        var list = library.tracks
+        if showFavoriteOnly {
+            list = list.filter { library.isFavorite($0) }
+        }
+        let keyword = searchText.trimmingCharacters(in: .whitespaces)
+        if !keyword.isEmpty {
+            list = list.filter {
+                $0.title.localizedCaseInsensitiveContains(keyword)
+                || ($0.artist ?? "").localizedCaseInsensitiveContains(keyword)
+            }
+        }
+        return list
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                AppTheme.background.ignoresSafeArea()
+                mainContent
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if engine.current != nil {
+                    MiniPlayerBar(openPlayer: { showPlayer = true })
+                }
+            }
+            .navigationTitle("我的音乐")
+            .navigationBarTitleDisplayMode(.large)
+            .searchable(text: $searchText, prompt: "搜索歌名或歌手")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showFavoriteOnly.toggle()
+                    } label: {
+                        Image(systemName: showFavoriteOnly ? "heart.fill" : "heart")
+                    }
+                    .tint(showFavoriteOnly ? .pink : .white)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("导入音乐文件", systemImage: "plus")
+                        }
+                        if !library.tracks.isEmpty {
+                            Button(role: .destructive) {
+                                showDeleteAllConfirm = true
+                            } label: {
+                                Label("清空音乐库", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+            .confirmationDialog("确定删除全部本地音乐吗？此操作不可撤销。",
+                                isPresented: $showDeleteAllConfirm,
+                                titleVisibility: .visible) {
+                Button("全部删除", role: .destructive) {
+                    engine.stop()
+                    library.deleteAll()
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    library.importFiles(urls)
+                case .failure(let error):
+                    print("选择文件失败: \(error.localizedDescription)")
+                }
+            }
+            .sheet(isPresented: $showPlayer) {
+                PlayerView()
+                    .environmentObject(engine)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        if library.tracks.isEmpty {
+            emptyState
+        } else if filteredTracks.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: showFavoriteOnly ? "heart.slash" : "magnifyingglass")
+                    .font(.system(size: 36, weight: .light))
+                    .foregroundStyle(.white.opacity(0.5))
+                Text(showFavoriteOnly ? "还没有收藏的歌曲" : "没有找到匹配的歌曲")
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                ForEach(filteredTracks) { track in
+                    TrackRow(
+                        track: track,
+                        isPlaying: engine.current == track && engine.isPlaying,
+                        isFavorite: library.isFavorite(track)
+                    ) {
+                        engine.play(track, in: filteredTracks)
+                    }
+                    .listRowBackground(Color.white.opacity(0.04))
+                    .listRowSeparatorTint(Color.white.opacity(0.12))
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            if engine.current == track { engine.stop() }
+                            library.delete(track)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                        Button {
+                            library.toggleFavorite(track)
+                        } label: {
+                            Label(
+                                library.isFavorite(track) ? "取消收藏" : "收藏",
+                                systemImage: library.isFavorite(track) ? "heart.slash.fill" : "heart.fill"
+                            )
+                        }
+                        .tint(.pink)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 20) {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.06))
+                    .frame(width: 120, height: 120)
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 44, weight: .light))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            VStack(spacing: 8) {
+                Text("音乐库还是空的")
+                    .font(.title3.bold())
+                Text("从「文件」App、iCloud 云盘\n或电脑拖入的 MP3、M4A、WAV、FLAC 都可以播放")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            Button {
+                showImporter = true
+            } label: {
+                Label("导入本地音乐", systemImage: "square.and.arrow.down")
+                    .font(.headline)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 13)
+                    .background(Color.white.opacity(0.14), in: Capsule())
+            }
+            .tint(.white)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - 列表行
+
+struct TrackRow: View {
+    let track: Track
+    let isPlaying: Bool
+    let isFavorite: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppTheme.coverGradient)
+                        .frame(width: 48, height: 48)
+                    Image(systemName: isPlaying ? "waveform" : "music.note")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(track.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(isPlaying ? AppTheme.accent : .white)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if let artist = track.artist {
+                            Text(artist)
+                                .lineLimit(1)
+                        }
+                        Text(track.durationText)
+                        Text(track.sizeText)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.55))
+                }
+
+                Spacer(minLength: 8)
+
+                if isFavorite {
+                    Image(systemName: "heart.fill")
+                        .font(.caption)
+                        .foregroundStyle(.pink)
+                }
+                Image(systemName: "play.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.35))
+            }
+            .contentShape(Rectangle())
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 底部迷你播放条
+
+struct MiniPlayerBar: View {
+    @EnvironmentObject private var engine: AudioEngine
+    let openPlayer: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ProgressView(value: progress)
+                .progressViewStyle(.linear)
+                .tint(AppTheme.accent)
+                .scaleEffect(x: 1, y: 0.6, anchor: .center)
+
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AppTheme.coverGradient)
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "music.note")
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(engine.current?.title ?? "")
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Text(engine.current?.artist ?? "本地音乐")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: openPlayer)
+
+                Button {
+                    engine.togglePlayPause()
+                } label: {
+                    Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20))
+                        .frame(width: 40, height: 40)
+                }
+                .tint(.white)
+
+                Button {
+                    engine.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 18))
+                        .frame(width: 38, height: 40)
+                }
+                .tint(.white.opacity(0.85))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider().opacity(0.4)
+        }
+        .onTapGesture(perform: openPlayer)
+    }
+
+    private var progress: Double {
+        guard engine.duration > 0 else { return 0 }
+        return min(max(engine.elapsed / engine.duration, 0), 1)
+    }
+}
