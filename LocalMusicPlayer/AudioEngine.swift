@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import Combine
+import UIKit
 
 enum RepeatMode: Int {
     case off      // 播完不循环
@@ -20,6 +21,19 @@ final class AudioEngine: NSObject, ObservableObject {
 
     @Published var repeatMode: RepeatMode = .all
     @Published var shuffle = false
+
+    /// 当前歌曲封面（从音频元数据里提取，没有就 nil）
+    @Published var artwork: UIImage?
+
+    /// 定时关闭：剩余秒数（0 表示未开启）
+    @Published private(set) var sleepRemaining: TimeInterval = 0
+    /// 播完当前这首就停
+    @Published var stopAfterCurrent = false
+    /// 定时/停止提示，UI 弹窗用
+    @Published var sleepNotice: String?
+
+    private var sleepTimer: Timer?
+    private var sleepEndDate: Date?
 
     private var player: AVAudioPlayer?
     private var queue: [Track] = []
@@ -112,8 +126,10 @@ final class AudioEngine: NSObject, ObservableObject {
         current = nil
         elapsed = 0
         duration = 0
+        artwork = nil
         queue = []
         index = 0
+        cancelSleepTimer()
         stopTimer()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
@@ -124,6 +140,46 @@ final class AudioEngine: NSObject, ObservableObject {
         case .all: repeatMode = .one
         case .one: repeatMode = .off
         }
+    }
+
+    // MARK: - 定时关闭
+
+    /// 设定 N 分钟后自动暂停
+    func setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        guard minutes > 0 else { return }
+
+        let end = Date().addingTimeInterval(Double(minutes) * 60)
+        sleepEndDate = end
+        sleepRemaining = Double(minutes) * 60
+
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let endDate = self.sleepEndDate else { return }
+                self.sleepRemaining = max(0, endDate.timeIntervalSinceNow)
+                if self.sleepRemaining <= 0 {
+                    self.cancelSleepTimer()
+                    if self.isPlaying { self.pause() }
+                    self.sleepNotice = "定时到了，已经帮你暂停播放"
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sleepTimer = timer
+    }
+
+    func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepEndDate = nil
+        sleepRemaining = 0
+    }
+
+    /// 倒计时文案，例如 23:45
+    var sleepRemainingText: String {
+        guard sleepRemaining > 0 else { return "" }
+        let total = Int(sleepRemaining.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     // MARK: - 内部
@@ -140,12 +196,29 @@ final class AudioEngine: NSObject, ObservableObject {
             elapsed = 0
             isPlaying = true
 
+            loadArtwork(track.url)
             startTimer()
             updateNowPlaying()
         } catch {
             print("播放失败 \(track.fileName): \(error.localizedDescription)")
             current = track
             isPlaying = false
+        }
+    }
+
+    /// 从音频文件里提取专辑封面（没有就用渐变占位）
+    private func loadArtwork(_ url: URL) {
+        artwork = nil
+        Task { @MainActor in
+            let asset = AVURLAsset(url: url)
+            guard let items = try? await asset.load(.commonMetadata) else { return }
+            for item in items where item.commonKey == .commonKeyArtwork {
+                if let data = try? await item.load(.dataValue),
+                   let image = UIImage(data: data) {
+                    self.artwork = image
+                    return
+                }
+            }
         }
     }
 
@@ -289,6 +362,13 @@ extension AudioEngine: AVAudioPlayerDelegate {
                 self.isPlaying = true
                 self.elapsed = 0
                 self.startTimer()
+                self.updateNowPlaying()
+            } else if self.stopAfterCurrent {
+                // 播完这首就停
+                self.stopAfterCurrent = false
+                self.isPlaying = false
+                self.stopTimer()
+                self.sleepNotice = "这首播完了，已停止播放"
                 self.updateNowPlaying()
             } else {
                 self.advance(automatic: true)
