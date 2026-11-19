@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 配色
 
@@ -77,6 +78,14 @@ struct PlayerView: View {
             }
             .padding(.horizontal, 12)
         }
+        .alert("提示", isPresented: Binding(
+            get: { engine.sleepNotice != nil },
+            set: { newValue in if !newValue { engine.sleepNotice = nil } }
+        )) {
+            Button("好", role: .cancel) { engine.sleepNotice = nil }
+        } message: {
+            Text(engine.sleepNotice ?? "")
+        }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
@@ -103,30 +112,113 @@ struct PlayerView: View {
 
             Spacer()
 
-            Color.clear.frame(width: 38, height: 38)
+            sleepButton
         }
         .padding(.horizontal, 8)
         .padding(.top, 12)
     }
 
-    private var cover: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(AppTheme.coverGradient)
-                .frame(width: 230, height: 230)
-                .shadow(color: Color(red: 0.35, green: 0.35, blue: 0.9).opacity(0.45),
-                        radius: 30, x: 0, y: 16)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .stroke(Color.white.opacity(0.15), lineWidth: 1)
+    /// 右上角定时关闭按钮
+    private var sleepButton: some View {
+        Menu {
+            Button("15 分钟后停") { engine.setSleepTimer(minutes: 15) }
+            Button("30 分钟后停") { engine.setSleepTimer(minutes: 30) }
+            Button("45 分钟后停") { engine.setSleepTimer(minutes: 45) }
+            Button("60 分钟后停") { engine.setSleepTimer(minutes: 60) }
+            Button("90 分钟后停") { engine.setSleepTimer(minutes: 90) }
+            Divider()
+            Button(engine.stopAfterCurrent ? "取消「播完这首就停」" : "播完这首就停") {
+                engine.stopAfterCurrent.toggle()
+            }
+            if engine.sleepRemaining > 0 {
+                Button("取消定时", role: .destructive) { engine.cancelSleepTimer() }
+            }
+        } label: {
+            VStack(spacing: 1) {
+                Image(systemName: engine.sleepRemaining > 0 ? "timer" : "moon.zzz")
+                    .font(.system(size: 16, weight: .semibold))
+                if engine.sleepRemaining > 0 {
+                    Text(engine.sleepRemainingText)
+                        .font(.system(size: 9, weight: .semibold))
                 }
+            }
+            .frame(width: 44, height: 38)
+            .background(
+                Color.white.opacity(engine.sleepRemaining > 0 ? 0.18 : 0.08),
+                in: Capsule()
+            )
+        }
+        .tint(.white.opacity(0.85))
+    }
 
-            Image(systemName: engine.isPlaying ? "waveform" : "music.note")
-                .font(.system(size: 76, weight: .light))
-                .foregroundStyle(.white.opacity(engine.isPlaying ? 0.95 : 0.8))
-                .scaleEffect(engine.isPlaying ? 1.06 : 0.96)
-                .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true),
-                           value: engine.isPlaying)
+    private var cover: some View {        ZStack {
+            // 背后光晕
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(AppTheme.coverGradient)
+                .frame(width: 246, height: 246)
+                .blur(radius: 34)
+                .opacity(0.6)
+
+            Group {
+                if let artwork = engine.artwork {
+                    Image(uiImage: artwork)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.30, green: 0.48, blue: 0.96),
+                                Color(red: 0.63, green: 0.33, blue: 0.88),
+                                Color(red: 0.24, green: 0.09, blue: 0.40)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        RadialGradient(
+                            colors: [Color.white.opacity(0.38), Color.clear],
+                            center: .topLeading,
+                            startRadius: 6,
+                            endRadius: 230
+                        )
+                        Image(systemName: engine.isPlaying ? "waveform" : "music.note")
+                            .font(.system(size: 84, weight: .light))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+                            .scaleEffect(engine.isPlaying ? 1.05 : 0.95)
+                            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true),
+                                       value: engine.isPlaying)
+                    }
+                }
+            }
+            .frame(width: 246, height: 246)
+            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.40), Color.white.opacity(0.06)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            }
+            .overlay {
+                // 玻璃高光
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.20), Color.clear],
+                            startPoint: .topLeading,
+                            endPoint: .center
+                        )
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: Color(red: 0.32, green: 0.26, blue: 0.88).opacity(0.55),
+                    radius: 30, x: 0, y: 18)
+            .shadow(color: Color.black.opacity(0.55), radius: 14, x: 0, y: 6)
         }
     }
 
