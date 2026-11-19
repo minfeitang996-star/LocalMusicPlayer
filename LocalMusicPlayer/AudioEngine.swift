@@ -124,6 +124,7 @@ final class AudioEngine: NSObject, ObservableObject {
     // MARK: - 记忆播放位置
 
     private static let lastPathKey = "lastTrackPath"
+    private static let lastTitleKey = "lastTrackTitle"
     private static let lastPositionKey = "lastTrackPosition"
     private var lastSaveSecond: Int = -1
 
@@ -140,17 +141,26 @@ final class AudioEngine: NSObject, ObservableObject {
             if rel.hasPrefix("/") { rel.removeFirst() }
         }
         UserDefaults.standard.set(rel, forKey: Self.lastPathKey)
+        UserDefaults.standard.set(current.title, forKey: Self.lastTitleKey)
         UserDefaults.standard.set(elapsed, forKey: Self.lastPositionKey)
     }
 
     /// 下次打开 App 时接着上次的歌曲和进度继续播
     func restore(from tracks: [Track]) {
         guard current == nil, !tracks.isEmpty else { return }
-        guard let rel = UserDefaults.standard.string(forKey: Self.lastPathKey) else { return }
+        let savedPath = UserDefaults.standard.string(forKey: Self.lastPathKey)
+        let savedTitle = UserDefaults.standard.string(forKey: Self.lastTitleKey)
+        guard savedPath != nil || savedTitle != nil else { return }
 
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let url = docs.appendingPathComponent(rel)
-        guard let track = tracks.first(where: { $0.url.path == url.path }) else { return }
+        let url = savedPath.map { docs.appendingPathComponent($0) }
+
+        let track = tracks.first(where: { track in
+            if let url = url, track.url.path == url.path { return true }
+            if let savedTitle = savedTitle, track.title == savedTitle { return true }
+            return false
+        })
+        guard let track = track else { return }
 
         let position = UserDefaults.standard.double(forKey: Self.lastPositionKey)
         play(track, in: tracks)
@@ -161,6 +171,7 @@ final class AudioEngine: NSObject, ObservableObject {
 
     private func clearSavedState() {
         UserDefaults.standard.removeObject(forKey: Self.lastPathKey)
+        UserDefaults.standard.removeObject(forKey: Self.lastTitleKey)
         UserDefaults.standard.removeObject(forKey: Self.lastPositionKey)
         lastSaveSecond = -1
     }
@@ -318,9 +329,9 @@ final class AudioEngine: NSObject, ObservableObject {
         elapsed = player.currentTime
         if duration <= 0 { duration = player.duration }
 
-        // 每 5 秒记一次播放进度
+        // 每秒记一次播放进度
         let second = Int(elapsed)
-        if second % 5 == 0, second != lastSaveSecond {
+        if second != lastSaveSecond {
             lastSaveSecond = second
             savePlaybackState()
         }
