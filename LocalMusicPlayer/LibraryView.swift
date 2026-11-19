@@ -93,6 +93,14 @@ struct LibraryView: View {
                 PlayerView()
                     .environmentObject(engine)
             }
+            .alert("导入结果", isPresented: Binding(
+                get: { library.importMessage != nil },
+                set: { newValue in if !newValue { library.importMessage = nil } }
+            )) {
+                Button("好", role: .cancel) { library.importMessage = nil }
+            } message: {
+                Text(library.importMessage ?? "")
+            }
         }
     }
 
