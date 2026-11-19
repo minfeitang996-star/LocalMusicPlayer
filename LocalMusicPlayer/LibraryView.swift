@@ -11,9 +11,13 @@ struct LibraryView: View {
     @State private var showFavoriteOnly = false
     @State private var searchText = ""
     @State private var showDeleteAllConfirm = false
+    @State private var selectedFolder: String? = nil
 
     var filteredTracks: [Track] {
         var list = library.tracks
+        if let folder = selectedFolder {
+            list = list.filter { $0.folder == folder }
+        }
         if showFavoriteOnly {
             list = list.filter { library.isFavorite($0) }
         }
@@ -31,7 +35,12 @@ struct LibraryView: View {
         NavigationStack {
             ZStack {
                 AppTheme.background.ignoresSafeArea()
-                mainContent
+                VStack(spacing: 0) {
+                    if !library.folders.isEmpty {
+                        folderBar
+                    }
+                    mainContent
+                }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if engine.current != nil {
@@ -170,6 +179,49 @@ struct LibraryView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
+    }
+
+    // MARK: 文件夹分类
+
+    private var folderBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                folderChip(title: "全部", isSelected: selectedFolder == nil) {
+                    selectedFolder = nil
+                }
+                ForEach(library.folders, id: \.self) { folder in
+                    folderChip(title: folderName(folder), isSelected: selectedFolder == folder) {
+                        selectedFolder = folder
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func folderChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.6))
+                .background(
+                    Capsule().fill(
+                        isSelected
+                            ? AnyShapeStyle(AppTheme.accent.opacity(0.85))
+                            : AnyShapeStyle(Color.white.opacity(0.08))
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func folderName(_ folder: String) -> String {
+        if folder.isEmpty { return "根目录" }
+        return (folder as NSString).lastPathComponent
     }
 
     private var emptyState: some View {
