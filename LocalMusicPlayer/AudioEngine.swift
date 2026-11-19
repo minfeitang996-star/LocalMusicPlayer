@@ -10,7 +10,7 @@ enum RepeatMode: Int {
     case one      // 单曲循环
 }
 
-/// 播放器核心：播放、进度、上一首/下一首、随机、循环、后台播放 + 锁屏控制
+/// 播放核心：AVAudioEngine（支持均衡器 + 变速）、进度、切歌、后台与锁屏、定时、记忆播放
 @MainActor
 final class AudioEngine: NSObject, ObservableObject {
 
@@ -21,34 +21,55 @@ final class AudioEngine: NSObject, ObservableObject {
 
     @Published var repeatMode: RepeatMode = .all
     @Published var shuffle = false
-
-    /// 当前歌曲封面（从音频元数据里提取，没有就 nil）
     @Published var artwork: UIImage?
 
-    /// 定时关闭：剩余秒数（0 表示未开启）
+    /// 播放速度 0.5 – 2.0
+    @Published var rate: Float = 1.0
+
+    /// 定时关闭
     @Published private(set) var sleepRemaining: TimeInterval = 0
-    /// 播完当前这首就停
     @Published var stopAfterCurrent = false
-    /// 定时/停止提示，UI 弹窗用
     @Published var sleepNotice: String?
 
+    /// 均衡器
+    @Published var eqEnabled = false
+    @Published var eqGains: [Float] = [0, 0, 0, 0, 0]
+    @Published var eqPresetName = "原声"
+
+    static let eqFrequencies: [Float] = [60, 230, 910, 3500, 14000]
+
+    // MARK: 音频引擎
+
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 5)
+    private let pitchNode = AVAudioUnitTimePitch()
+
+    private var audioFile: AVAudioFile?
+    private var sampleRate: Double = 44100
+    private var seekFrame: AVAudioFramePosition = 0
+    private var totalFrames: AVAudioFramePosition = 0
+    private var schedulingToken = 0
+
+    private var queue: [Track] = []
+    private var index = 0
+    private var displayTimer: Timer?
     private var sleepTimer: Timer?
     private var sleepEndDate: Date?
-
-    private var player: AVAudioPlayer?
-    private var queue: [Track] = []
-    private var index: Int = 0
-    private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
+    private var lastSaveSecond = -1
+    private var graphAttached = false
+
+    // MARK: 生命周期
 
     override init() {
         super.init()
         configureSession()
+        configureEQ()
+        restoreSettings()
         registerRemoteCommands()
         observeInterruptions()
     }
-
-    // MARK: - 会话
 
     private func configureSession() {
         let session = AVAudioSession.sharedInstance()
@@ -60,7 +81,29 @@ final class AudioEngine: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - 播放控制
+    private func attachGraphIfNeeded() {
+        guard !graphAttached else { return }
+        engine.attach(playerNode)
+        engine.attach(eqNode)
+        engine.attach(pitchNode)
+        graphAttached = true
+    }
+
+    private func connectGraph(format: AVAudioFormat) throws {
+        engine.stop()
+        engine.disconnectNodeOutput(playerNode)
+        engine.disconnectNodeOutput(eqNode)
+        engine.disconnectNodeOutput(pitchNode)
+
+        engine.connect(playerNode, to: eqNode, format: format)
+        engine.connect(eqNode, to: pitchNode, format: format)
+        engine.connect(pitchNode, to: engine.mainMixerNode, format: format)
+
+        engine.prepare()
+        try engine.start()
+    }
+
+    // MARK: 播放控制
 
     func play(_ track: Track, in list: [Track]) {
         queue = list.isEmpty ? [track] : list
@@ -69,21 +112,23 @@ final class AudioEngine: NSObject, ObservableObject {
     }
 
     func resume() {
-        guard let player else {
+        guard audioFile != nil else {
             if !queue.isEmpty { load(queue[min(index, queue.count - 1)]) }
             return
         }
-        if player.play() {
-            isPlaying = true
-            startTimer()
-            updateNowPlaying()
+        if !engine.isRunning {
+            try? engine.start()
         }
+        playerNode.play()
+        isPlaying = true
+        startDisplayTimer()
+        updateNowPlaying()
     }
 
     func pause() {
-        player?.pause()
+        playerNode.pause()
         isPlaying = false
-        stopTimer()
+        stopDisplayTimer()
         updateNowPlaying()
         savePlaybackState()
     }
@@ -100,7 +145,6 @@ final class AudioEngine: NSObject, ObservableObject {
     func previous() {
         guard !queue.isEmpty else { return }
         if elapsed > 3.0 {
-            // 播放超过 3 秒，先回到开头
             seek(to: 0)
             return
         }
@@ -113,72 +157,25 @@ final class AudioEngine: NSObject, ObservableObject {
     }
 
     func seek(to time: Double) {
-        guard let player else { return }
-        let clamped = min(max(0, time), max(player.duration, 0))
-        player.currentTime = clamped
-        elapsed = clamped
+        guard audioFile != nil, duration > 0 else { return }
+        let frame = AVAudioFramePosition(min(max(0, time), duration) * sampleRate)
+        let wasPlaying = isPlaying
+
+        scheduleFrom(frame)
+        elapsed = Double(frame) / sampleRate
+
+        if wasPlaying {
+            playerNode.play()
+            startDisplayTimer()
+        }
         updateNowPlaying()
         savePlaybackState()
     }
 
-    // MARK: - 记忆播放位置
-
-    private static let lastPathKey = "lastTrackPath"
-    private static let lastTitleKey = "lastTrackTitle"
-    private static let lastPositionKey = "lastTrackPosition"
-    private var lastSaveSecond: Int = -1
-
-    private var documentsPath: String {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
-    }
-
-    /// 记住当前歌曲和播放进度
-    func savePlaybackState() {
-        guard let current else { return }
-        var rel = current.url.path
-        if rel.hasPrefix(documentsPath) {
-            rel = String(rel.dropFirst(documentsPath.count))
-            if rel.hasPrefix("/") { rel.removeFirst() }
-        }
-        UserDefaults.standard.set(rel, forKey: Self.lastPathKey)
-        UserDefaults.standard.set(current.title, forKey: Self.lastTitleKey)
-        UserDefaults.standard.set(elapsed, forKey: Self.lastPositionKey)
-    }
-
-    /// 下次打开 App 时接着上次的歌曲和进度继续播
-    func restore(from tracks: [Track]) {
-        guard current == nil, !tracks.isEmpty else { return }
-        let savedPath = UserDefaults.standard.string(forKey: Self.lastPathKey)
-        let savedTitle = UserDefaults.standard.string(forKey: Self.lastTitleKey)
-        guard savedPath != nil || savedTitle != nil else { return }
-
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let url = savedPath.map { docs.appendingPathComponent($0) }
-
-        let track = tracks.first(where: { track in
-            if let url = url, track.url.path == url.path { return true }
-            if let savedTitle = savedTitle, track.title == savedTitle { return true }
-            return false
-        })
-        guard let track = track else { return }
-
-        let position = UserDefaults.standard.double(forKey: Self.lastPositionKey)
-        play(track, in: tracks)
-        if position > 1, position < duration - 1 {
-            seek(to: position)
-        }
-    }
-
-    private func clearSavedState() {
-        UserDefaults.standard.removeObject(forKey: Self.lastPathKey)
-        UserDefaults.standard.removeObject(forKey: Self.lastTitleKey)
-        UserDefaults.standard.removeObject(forKey: Self.lastPositionKey)
-        lastSaveSecond = -1
-    }
-
     func stop() {
-        player?.stop()
-        player = nil
+        playerNode.stop()
+        engine.stop()
+        audioFile = nil
         isPlaying = false
         current = nil
         elapsed = 0
@@ -188,7 +185,7 @@ final class AudioEngine: NSObject, ObservableObject {
         index = 0
         cancelSleepTimer()
         clearSavedState()
-        stopTimer()
+        stopDisplayTimer()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -200,9 +197,98 @@ final class AudioEngine: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - 变速
+
+    func setRate(_ value: Float) {
+        rate = min(max(0.5, value), 2.0)
+        pitchNode.rate = rate
+        UserDefaults.standard.set(rate, forKey: "playbackRate")
+        updateNowPlaying()
+    }
+
+    // MARK: - 均衡器
+
+    static let presets: [(name: String, gains: [Float])] = [
+        ("原声", [0, 0, 0, 0, 0]),
+        ("流行", [2, 4, 2, 2, 0]),
+        ("摇滚", [4, 2, -1, 2, 4]),
+        ("人声", [-2, 1, 4, 4, 0]),
+        ("低音", [8, 4, 0, 0, -2]),
+        ("深夜", [-2, -1, 1, 0, -1])
+    ]
+
+    private func configureEQ() {
+        eqNode.bypass = !eqEnabled
+        for (i, band) in eqNode.bands.enumerated() {
+            band.filterType = .parametric
+            band.frequency = Self.eqFrequencies[min(i, Self.eqFrequencies.count - 1)]
+            band.bandwidth = 1.0
+            band.gain = eqGains[i]
+            band.bypass = false
+        }
+    }
+
+    func setEQEnabled(_ enabled: Bool) {
+        eqEnabled = enabled
+        eqNode.bypass = !enabled
+        saveSettings()
+    }
+
+    func setEQGain(band index: Int, gain: Float) {
+        guard index < eqNode.bands.count, index < eqGains.count else { return }
+        let clamped = min(max(-12, gain), 12)
+        eqGains[index] = clamped
+        eqNode.bands[index].gain = clamped
+        eqPresetName = "自定义"
+        if !eqEnabled { eqEnabled = true; eqNode.bypass = false }
+        saveSettings()
+    }
+
+    func applyPreset(index: Int) {
+        guard index < Self.presets.count else { return }
+        let preset = Self.presets[index]
+        eqPresetName = preset.name
+
+        if preset.name == "原声" {
+            for i in 0..<eqGains.count {
+                eqGains[i] = 0
+                if i < eqNode.bands.count { eqNode.bands[i].gain = 0 }
+            }
+            setEQEnabled(false)
+            return
+        }
+
+        for i in 0..<min(eqGains.count, preset.gains.count) {
+            eqGains[i] = preset.gains[i]
+            if i < eqNode.bands.count { eqNode.bands[i].gain = preset.gains[i] }
+        }
+        setEQEnabled(true)
+    }
+
+    private func saveSettings() {
+        UserDefaults.standard.set(eqEnabled, forKey: "eqEnabled")
+        UserDefaults.standard.set(eqGains, forKey: "eqGains")
+        UserDefaults.standard.set(eqPresetName, forKey: "eqPresetName")
+    }
+
+    private func restoreSettings() {
+        if UserDefaults.standard.object(forKey: "playbackRate") != nil {
+            rate = min(max(0.5, UserDefaults.standard.float(forKey: "playbackRate")), 2.0)
+        }
+        pitchNode.rate = rate
+
+        if let numbers = UserDefaults.standard.array(forKey: "eqGains") as? [NSNumber], numbers.count == 5 {
+            eqGains = numbers.map { $0.floatValue }
+        }
+        eqEnabled = UserDefaults.standard.bool(forKey: "eqEnabled")
+        if let name = UserDefaults.standard.string(forKey: "eqPresetName") {
+            eqPresetName = name
+        }
+        configureEQ()
+    }
+
     // MARK: - 定时关闭
 
-    /// 设定 N 分钟后自动暂停
     func setSleepTimer(minutes: Int) {
         cancelSleepTimer()
         guard minutes > 0 else { return }
@@ -233,51 +319,140 @@ final class AudioEngine: NSObject, ObservableObject {
         sleepRemaining = 0
     }
 
-    /// 倒计时文案，例如 23:45
     var sleepRemainingText: String {
         guard sleepRemaining > 0 else { return "" }
         let total = Int(sleepRemaining.rounded())
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    // MARK: - 内部
+    // MARK: - 记忆播放位置
+
+    private static let lastPathKey = "lastTrackPath"
+    private static let lastTitleKey = "lastTrackTitle"
+    private static let lastPositionKey = "lastTrackPosition"
+
+    private var documentsPath: String {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
+    }
+
+    func savePlaybackState() {
+        guard let current else { return }
+        var rel = current.url.path
+        if rel.hasPrefix(documentsPath) {
+            rel = String(rel.dropFirst(documentsPath.count))
+            if rel.hasPrefix("/") { rel.removeFirst() }
+        }
+        UserDefaults.standard.set(rel, forKey: Self.lastPathKey)
+        UserDefaults.standard.set(current.title, forKey: Self.lastTitleKey)
+        UserDefaults.standard.set(elapsed, forKey: Self.lastPositionKey)
+    }
+
+    func restore(from tracks: [Track]) {
+        guard current == nil, !tracks.isEmpty else { return }
+        let savedPath = UserDefaults.standard.string(forKey: Self.lastPathKey)
+        let savedTitle = UserDefaults.standard.string(forKey: Self.lastTitleKey)
+        guard savedPath != nil || savedTitle != nil else { return }
+
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = savedPath.map { docs.appendingPathComponent($0) }
+
+        let track = tracks.first(where: { track in
+            if let url = url, track.url.path == url.path { return true }
+            if let savedTitle = savedTitle, track.title == savedTitle { return true }
+            return false
+        })
+        guard let track = track else { return }
+
+        let position = UserDefaults.standard.double(forKey: Self.lastPositionKey)
+        play(track, in: tracks)
+        if position > 1, position < duration - 1 {
+            seek(to: position)
+        }
+    }
+
+    private func clearSavedState() {
+        UserDefaults.standard.removeObject(forKey: Self.lastPathKey)
+        UserDefaults.standard.removeObject(forKey: Self.lastTitleKey)
+        UserDefaults.standard.removeObject(forKey: Self.lastPositionKey)
+        lastSaveSecond = -1
+    }
+
+    // MARK: - 内部加载与调度
 
     private func load(_ track: Track) {
         do {
-            player = try AVAudioPlayer(contentsOf: track.url)
-            player?.delegate = self
-            player?.prepareToPlay()
-            player?.play()
+            attachGraphIfNeeded()
+            let file = try AVAudioFile(forReading: track.url)
+            audioFile = file
+            sampleRate = file.processingFormat.sampleRate
+            totalFrames = file.length
+            duration = Double(totalFrames) / sampleRate
 
             current = track
-            duration = player?.duration ?? track.duration
             elapsed = 0
+
+            try connectGraph(format: file.processingFormat)
+            pitchNode.rate = rate
+            scheduleFrom(0)
+            playerNode.play()
             isPlaying = true
 
+            startDisplayTimer()
             loadArtwork(track.url)
-            startTimer()
             updateNowPlaying()
         } catch {
             print("播放失败 \(track.fileName): \(error.localizedDescription)")
             current = track
             isPlaying = false
+            sleepNotice = "这首播放不了：\(error.localizedDescription)"
         }
     }
 
-    /// 从音频文件里提取专辑封面（没有就用渐变占位）
-    private func loadArtwork(_ url: URL) {
-        artwork = nil
-        Task { @MainActor in
-            let asset = AVURLAsset(url: url)
-            guard let items = try? await asset.load(.commonMetadata) else { return }
-            for item in items where item.commonKey == .commonKeyArtwork {
-                if let data = try? await item.load(.dataValue),
-                   let image = UIImage(data: data) {
-                    self.artwork = image
-                    return
-                }
+    private func scheduleFrom(_ frame: AVAudioFramePosition) {
+        guard let file = audioFile else { return }
+        let remaining = totalFrames - frame
+        guard remaining > 0 else { return }
+
+        playerNode.stop()
+        schedulingToken += 1
+        let token = schedulingToken
+        seekFrame = frame
+
+        playerNode.scheduleSegment(
+            file,
+            startingFrame: frame,
+            frameCount: AVAudioFrameCount(remaining),
+            at: nil,
+            completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.schedulingToken == token else { return }
+                self.handlePlaybackFinished()
             }
         }
+    }
+
+    private func handlePlaybackFinished() {
+        if repeatMode == .one {
+            seek(to: 0)
+            playerNode.play()
+            isPlaying = true
+            startDisplayTimer()
+            return
+        }
+
+        if stopAfterCurrent {
+            stopAfterCurrent = false
+            isPlaying = false
+            stopDisplayTimer()
+            elapsed = duration
+            sleepNotice = "这首播完了，已停止播放"
+            updateNowPlaying()
+            savePlaybackState()
+            return
+        }
+
+        advance(automatic: true)
     }
 
     private func advance(automatic: Bool) {
@@ -300,7 +475,7 @@ final class AudioEngine: NSObject, ObservableObject {
                     index = queue.count - 1
                     isPlaying = false
                     elapsed = duration
-                    stopTimer()
+                    stopDisplayTimer()
                     updateNowPlaying()
                     return
                 }
@@ -310,30 +485,48 @@ final class AudioEngine: NSObject, ObservableObject {
         load(queue[index])
     }
 
-    private func startTimer() {
-        stopTimer()
+    private func startDisplayTimer() {
+        stopDisplayTimer()
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        displayTimer = timer
     }
 
-    private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
+    private func stopDisplayTimer() {
+        displayTimer?.invalidate()
+        displayTimer = nil
     }
 
     private func tick() {
-        guard let player, player.isPlaying else { return }
-        elapsed = player.currentTime
-        if duration <= 0 { duration = player.duration }
+        guard isPlaying,
+              let nodeTime = playerNode.lastRenderTime,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else { return }
 
-        // 每秒记一次播放进度
+        let played = AVAudioFramePosition(max(0, playerTime.sampleTime))
+        elapsed = min(duration, Double(seekFrame + played) / sampleRate)
+
         let second = Int(elapsed)
         if second != lastSaveSecond {
             lastSaveSecond = second
             savePlaybackState()
+        }
+    }
+
+    /// 从音频文件里提取专辑封面
+    private func loadArtwork(_ url: URL) {
+        artwork = nil
+        Task { @MainActor in
+            let asset = AVURLAsset(url: url)
+            guard let items = try? await asset.load(.commonMetadata) else { return }
+            for item in items where item.commonKey == .commonKeyArtwork {
+                if let data = try? await item.load(.dataValue),
+                   let image = UIImage(data: data) {
+                    self.artwork = image
+                    return
+                }
+            }
         }
     }
 
@@ -346,10 +539,10 @@ final class AudioEngine: NSObject, ObservableObject {
         }
         var info: [String: Any] = [:]
         info[MPMediaItemPropertyTitle] = current.title
-        info[MPMediaItemPropertyArtist] = current.artist ?? "本地音乐"
+        info[MPMediaItemPropertyArtist] = current.artist ?? "糖敏飞音乐播放器"
         info[MPMediaItemPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(rate) : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -397,9 +590,7 @@ final class AudioEngine: NSObject, ObservableObject {
                   let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             Task { @MainActor in
-                if type == .began {
-                    self?.pause()
-                }
+                if type == .began { self?.pause() }
             }
         })
 
@@ -415,29 +606,5 @@ final class AudioEngine: NSObject, ObservableObject {
                 Task { @MainActor in self?.pause() }
             }
         })
-    }
-}
-
-extension AudioEngine: AVAudioPlayerDelegate {
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in
-            if self.repeatMode == .one {
-                player.currentTime = 0
-                _ = player.play()
-                self.isPlaying = true
-                self.elapsed = 0
-                self.startTimer()
-                self.updateNowPlaying()
-            } else if self.stopAfterCurrent {
-                // 播完这首就停
-                self.stopAfterCurrent = false
-                self.isPlaying = false
-                self.stopTimer()
-                self.sleepNotice = "这首播完了，已停止播放"
-                self.updateNowPlaying()
-            } else {
-                self.advance(automatic: true)
-            }
-        }
     }
 }
