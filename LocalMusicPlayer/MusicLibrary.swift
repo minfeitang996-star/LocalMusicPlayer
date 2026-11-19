@@ -44,10 +44,13 @@ final class MusicLibrary: ObservableObject {
         }
 
         for case let url as URL in enumerator {
-            let ext = url.pathExtension.lowercased()
-            guard Self.supportedExtensions.contains(ext) else { continue }
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
+
+            // 有扩展名但不是音频的跳过；无扩展名的文件靠“能否解码”判断
+            let ext = url.pathExtension.lowercased()
+            if !ext.isEmpty && !Self.supportedExtensions.contains(ext) { continue }
+            if url.lastPathComponent.hasPrefix("_") { continue }
 
             let fileName = url.lastPathComponent
             let base = url.deletingPathExtension().lastPathComponent
@@ -64,10 +67,10 @@ final class MusicLibrary: ObservableObject {
                 }
             }
 
-            var duration: Double = 0
-            if let player = try? AVAudioPlayer(contentsOf: url) {
-                duration = player.duration
-            }
+            // 能不能解码才决定要不要收（不依赖扩展名，支持无扩展名的音频）
+            guard (try? AVAudioPlayer(contentsOf: url)) != nil else { continue }
+
+            let duration: Double = (try? AVAudioPlayer(contentsOf: url))?.duration ?? 0
 
             found.append(Track(
                 url: url,
@@ -90,20 +93,25 @@ final class MusicLibrary: ObservableObject {
     /// 把外部选择的文件复制进 App 的 Documents 目录
     func importFiles(_ urls: [URL]) {
         for url in urls {
-            let ext = url.pathExtension.lowercased()
-            guard Self.supportedExtensions.contains(ext) else { continue }
-
             let didAccess = url.startAccessingSecurityScopedResource()
             defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
 
+            // 只导入能解码的音频（不依赖扩展名，兼容“第0001节”这种无后缀文件）
+            guard (try? AVAudioPlayer(contentsOf: url)) != nil else {
+                print("跳过（不是可播放音频）: \(url.lastPathComponent)")
+                continue
+            }
+
             do {
+                let baseName = url.deletingPathExtension().lastPathComponent
+                let ext = url.pathExtension.lowercased()
                 var target = documentsURL.appendingPathComponent(url.lastPathComponent)
                 var counter = 2
-                let baseName = url.deletingPathExtension().lastPathComponent
                 while fileManager.fileExists(atPath: target.path) {
-                    target = documentsURL
-                        .appendingPathComponent("\(baseName) \(counter)")
-                        .appendingPathExtension(ext)
+                    let newName = ext.isEmpty
+                        ? "\(baseName) \(counter)"
+                        : "\(baseName) \(counter).\(ext)"
+                    target = documentsURL.appendingPathComponent(newName)
                     counter += 1
                 }
                 try fileManager.copyItem(at: url, to: target)

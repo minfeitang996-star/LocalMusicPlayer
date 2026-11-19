@@ -79,7 +79,7 @@ struct LibraryView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff],
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: true
             ) { result in
                 switch result {
