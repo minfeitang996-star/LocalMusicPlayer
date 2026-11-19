@@ -56,6 +56,11 @@ struct LibraryView: View {
                         } label: {
                             Label("导入音乐文件", systemImage: "plus")
                         }
+                        Button {
+                            library.refresh()
+                        } label: {
+                            Label("刷新列表", systemImage: "arrow.clockwise")
+                        }
                         if !library.tracks.isEmpty {
                             Button(role: .destructive) {
                                 showDeleteAllConfirm = true
@@ -170,7 +175,25 @@ struct LibraryView: View {
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.6))
+                Text(library.diagnostics.isEmpty ? "正在扫描…" : "诊断：" + library.diagnostics)
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.top, 6)
+                Text("本地音乐 v1.5（导入诊断版）")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.3))
             }
+            Button {
+                library.refresh()
+            } label: {
+                Label("重新扫描", systemImage: "arrow.clockwise")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Color.white.opacity(0.10), in: Capsule())
+            }
+            .tint(.white)
             Button {
                 showImporter = true
             } label: {
