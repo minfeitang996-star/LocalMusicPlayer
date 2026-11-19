@@ -11,6 +11,17 @@ struct Track: Identifiable, Hashable {
     var artist: String?
     var duration: Double
     var fileSize: Int64
+    /// 所在子文件夹（相对 App 文档目录，根目录为空字符串）
+    var folder: String = ""
+
+    /// 同名 .lrc 歌词文件
+    var lyricsURL: URL? {
+        let lrc = url.deletingPathExtension().appendingPathExtension("lrc")
+        if FileManager.default.fileExists(atPath: lrc.path) { return lrc }
+        let lrcAlt = url.deletingPathExtension().appendingPathExtension("LRC")
+        if FileManager.default.fileExists(atPath: lrcAlt.path) { return lrcAlt }
+        return nil
+    }
 
     /// “3:42” 这种格式
     var durationText: String {
