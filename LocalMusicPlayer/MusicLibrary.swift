@@ -10,6 +10,8 @@ final class MusicLibrary: ObservableObject {
     @Published private(set) var favorites: Set<String> = []
     /// 导入结果提示（LibraryView 用它弹窗）
     @Published var importMessage: String?
+    /// 诊断信息：Documents 里的实际文件情况（排查“文件放进去了却看不到”用）
+    @Published var diagnostics: String = ""
 
     /// 常见音频扩展名（仅用于减少误扫，不作为硬性过滤条件）
     static let supportedExtensions: Set<String> = [
@@ -87,6 +89,15 @@ final class MusicLibrary: ObservableObject {
             lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
         }
         tracks = found
+
+        // 诊断：Documents 里到底有哪些文件（不超过 6 个名字）
+        let allNames = (try? fileManager.contentsOfDirectory(atPath: documentsURL.path)) ?? []
+        let visibleNames = allNames.filter { !$0.hasPrefix(".") }
+        var diag = "目录文件 \(visibleNames.count) 个｜已识别 \(found.count) 首"
+        if !visibleNames.isEmpty {
+            diag += "\n" + visibleNames.prefix(6).joined(separator: "、")
+        }
+        diagnostics = diag
     }
 
     // MARK: - 导入
