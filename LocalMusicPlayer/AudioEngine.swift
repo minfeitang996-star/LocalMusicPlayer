@@ -85,6 +85,7 @@ final class AudioEngine: NSObject, ObservableObject {
         isPlaying = false
         stopTimer()
         updateNowPlaying()
+        savePlaybackState()
     }
 
     func togglePlayPause() {
@@ -117,6 +118,51 @@ final class AudioEngine: NSObject, ObservableObject {
         player.currentTime = clamped
         elapsed = clamped
         updateNowPlaying()
+        savePlaybackState()
+    }
+
+    // MARK: - 记忆播放位置
+
+    private static let lastPathKey = "lastTrackPath"
+    private static let lastPositionKey = "lastTrackPosition"
+    private var lastSaveSecond: Int = -1
+
+    private var documentsPath: String {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
+    }
+
+    /// 记住当前歌曲和播放进度
+    func savePlaybackState() {
+        guard let current else { return }
+        var rel = current.url.path
+        if rel.hasPrefix(documentsPath) {
+            rel = String(rel.dropFirst(documentsPath.count))
+            if rel.hasPrefix("/") { rel.removeFirst() }
+        }
+        UserDefaults.standard.set(rel, forKey: Self.lastPathKey)
+        UserDefaults.standard.set(elapsed, forKey: Self.lastPositionKey)
+    }
+
+    /// 下次打开 App 时接着上次的歌曲和进度继续播
+    func restore(from tracks: [Track]) {
+        guard current == nil, !tracks.isEmpty else { return }
+        guard let rel = UserDefaults.standard.string(forKey: Self.lastPathKey) else { return }
+
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let url = docs.appendingPathComponent(rel)
+        guard let track = tracks.first(where: { $0.url.path == url.path }) else { return }
+
+        let position = UserDefaults.standard.double(forKey: Self.lastPositionKey)
+        play(track, in: tracks)
+        if position > 1, position < duration - 1 {
+            seek(to: position)
+        }
+    }
+
+    private func clearSavedState() {
+        UserDefaults.standard.removeObject(forKey: Self.lastPathKey)
+        UserDefaults.standard.removeObject(forKey: Self.lastPositionKey)
+        lastSaveSecond = -1
     }
 
     func stop() {
@@ -130,6 +176,7 @@ final class AudioEngine: NSObject, ObservableObject {
         queue = []
         index = 0
         cancelSleepTimer()
+        clearSavedState()
         stopTimer()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
@@ -270,6 +317,13 @@ final class AudioEngine: NSObject, ObservableObject {
         guard let player, player.isPlaying else { return }
         elapsed = player.currentTime
         if duration <= 0 { duration = player.duration }
+
+        // 每 5 秒记一次播放进度
+        let second = Int(elapsed)
+        if second % 5 == 0, second != lastSaveSecond {
+            lastSaveSecond = second
+            savePlaybackState()
+        }
     }
 
     // MARK: - 锁屏 / 控制中心
