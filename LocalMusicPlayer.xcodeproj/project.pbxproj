@@ -14,6 +14,7 @@
 		AA0000000000000000000024 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000014 /* LibraryView.swift */; };
 		AA0000000000000000000025 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000015 /* PlayerView.swift */; };
 		AA0000000000000000000026 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000017 /* Assets.xcassets */; };
+		AA0000000000000000000027 /* EqualizerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000018 /* EqualizerView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -26,6 +27,7 @@
 		AA0000000000000000000015 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000016 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000000000000000000017 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AA0000000000000000000018 /* EqualizerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -66,6 +68,7 @@
 				AA0000000000000000000015 /* PlayerView.swift */,
 				AA0000000000000000000016 /* Info.plist */,
 				AA0000000000000000000017 /* Assets.xcassets */,
+				AA0000000000000000000018 /* EqualizerView.swift */,
 			);
 			path = LocalMusicPlayer;
 			sourceTree = "<group>";
@@ -146,6 +149,7 @@
 				AA0000000000000000000023 /* AudioEngine.swift in Sources */,
 				AA0000000000000000000024 /* LibraryView.swift in Sources */,
 				AA0000000000000000000025 /* PlayerView.swift in Sources */,
+				AA0000000000000000000027 /* EqualizerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
