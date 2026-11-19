@@ -86,7 +86,11 @@ final class MusicLibrary: ObservableObject {
         }
 
         found.sort { lhs, rhs in
-            lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            // 文件名里带序号的（第0001节、01、Track 3…）按数字大小排，其余按名称
+            let l = Self.leadingNumber(lhs.title)
+            let r = Self.leadingNumber(rhs.title)
+            if let l = l, let r = r, l != r { return l < r }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
         }
         tracks = found
 
@@ -98,6 +102,21 @@ final class MusicLibrary: ObservableObject {
             diag += "\n" + visibleNames.prefix(6).joined(separator: "、")
         }
         diagnostics = diag
+    }
+
+    /// 取标题里第一段连续数字，用于「第0001节」这类按序号排序
+    static func leadingNumber(_ text: String) -> Int? {
+        var started = false
+        var digits = ""
+        for scalar in text.unicodeScalars {
+            if CharacterSet.decimalDigits.contains(scalar) {
+                digits.append(Character(scalar))
+                started = true
+            } else if started {
+                break
+            }
+        }
+        return digits.isEmpty ? nil : Int(digits)
     }
 
     // MARK: - 导入
