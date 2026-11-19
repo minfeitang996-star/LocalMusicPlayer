@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var library: MusicLibrary
     @EnvironmentObject private var engine: AudioEngine
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showImporter = false
     @State private var showPlayer = false
@@ -106,6 +107,15 @@ struct LibraryView: View {
             } message: {
                 Text(library.importMessage ?? "")
             }
+            .onAppear {
+                // 接着上次的歌曲和进度继续播
+                engine.restore(from: library.tracks)
+            }
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase == .background || newPhase == .inactive {
+                    engine.savePlaybackState()
+                }
+            }
         }
     }
 
@@ -180,7 +190,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("本地音乐 v1.5（导入诊断版）")
+                Text("本地音乐 v1.7（定时·记忆播放）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
