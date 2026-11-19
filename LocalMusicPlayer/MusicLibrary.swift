@@ -8,6 +8,8 @@ final class MusicLibrary: ObservableObject {
 
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var favorites: Set<String> = []
+    /// 所有子文件夹（相对 App 文档目录，空字符串表示根目录）
+    @Published private(set) var folders: [String] = []
     /// 导入结果提示（LibraryView 用它弹窗）
     @Published var importMessage: String?
     /// 诊断信息：Documents 里的实际文件情况（排查“文件放进去了却看不到”用）
@@ -81,7 +83,8 @@ final class MusicLibrary: ObservableObject {
                 title: title,
                 artist: artist,
                 duration: duration,
-                fileSize: Int64(values.fileSize ?? 0)
+                fileSize: Int64(values.fileSize ?? 0),
+                folder: relativeFolder(of: url)
             ))
         }
 
@@ -102,6 +105,20 @@ final class MusicLibrary: ObservableObject {
             diag += "\n" + visibleNames.prefix(6).joined(separator: "、")
         }
         diagnostics = diag
+
+        var folderSet = Set<String>()
+        for track in found { folderSet.insert(track.folder) }
+        folders = folderSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// 取文件所在子目录（相对 App 文档目录，根目录返回空字符串）
+    private func relativeFolder(of url: URL) -> String {
+        let dir = url.deletingLastPathComponent().path
+        let base = documentsURL.path
+        guard dir.hasPrefix(base) else { return "" }
+        var rel = String(dir.dropFirst(base.count))
+        while rel.hasPrefix("/") { rel.removeFirst() }
+        return rel
     }
 
     /// 取标题里第一段连续数字，用于「第0001节」这类按序号排序
