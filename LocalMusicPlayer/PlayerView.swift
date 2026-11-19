@@ -32,6 +32,9 @@ struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var dragValue: Double?
+    @State private var lyrics: [LyricLine] = []
+    @State private var activeIndex = 0
+    @State private var showEQ = false
 
     var body: some View {
         ZStack {
@@ -61,11 +64,15 @@ struct PlayerView: View {
                         .font(.system(size: 15))
                         .foregroundStyle(.white.opacity(0.6))
                 }
-                .padding(.top, 30)
+                .padding(.top, 18)
                 .padding(.horizontal, 24)
 
+                lyricsSection
+                    .padding(.top, 12)
+                    .padding(.horizontal, 26)
+
                 progressArea
-                    .padding(.top, 28)
+                    .padding(.top, 16)
                     .padding(.horizontal, 28)
 
                 controls
@@ -77,6 +84,16 @@ struct PlayerView: View {
                 Spacer(minLength: 12)
             }
             .padding(.horizontal, 12)
+        }
+        .onAppear {
+            loadLyrics()
+            updateActiveLine()
+        }
+        .onChange(of: engine.current) { _ in loadLyrics() }
+        .onChange(of: engine.elapsed) { _ in updateActiveLine() }
+        .sheet(isPresented: $showEQ) {
+            EqualizerView()
+                .environmentObject(engine)
         }
         .alert("提示", isPresented: Binding(
             get: { engine.sleepNotice != nil },
@@ -118,6 +135,98 @@ struct PlayerView: View {
         .padding(.top, 12)
     }
 
+    // MARK: 歌词
+
+    private var lyricsSection: some View {
+        Group {
+            if lyrics.isEmpty {
+                Text(emptyLyricsText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.32))
+                    .multilineTextAlignment(.center)
+                    .frame(height: 84)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 9) {
+                            ForEach(Array(lyrics.enumerated()), id: \.offset) { index, line in
+                                Text(line.text.isEmpty ? " " : line.text)
+                                    .font(.system(size: index == activeIndex ? 17 : 14,
+                                                  weight: index == activeIndex ? .semibold : .regular))
+                                    .foregroundStyle(index == activeIndex ? Color.white : Color.white.opacity(0.42))
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .id(index)
+                            }
+                        }
+                        .padding(.vertical, 10)
+                    }
+                    .onChange(of: activeIndex) { newValue in
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(max(0, newValue), anchor: .center)
+                        }
+                    }
+                }
+                .frame(height: 84)
+                .mask(
+                    LinearGradient(colors: [.clear, .black, .black, .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                )
+            }
+        }
+    }
+
+    private var emptyLyricsText: String {
+        if let track = engine.current, track.lyricsURL == nil {
+            return "没有歌词 · 把同名 .lrc 文件放到歌曲同一文件夹即可显示"
+        }
+        return "没有歌词"
+    }
+
+    private func loadLyrics() {
+        guard let track = engine.current,
+              let url = track.lyricsURL,
+              let content = try? String(contentsOf: url, encoding: .utf8) else {
+            lyrics = []
+            activeIndex = 0
+            return
+        }
+        lyrics = Self.parseLRC(content)
+        activeIndex = 0
+    }
+
+    private func updateActiveLine() {
+        guard !lyrics.isEmpty else { return }
+        let index = lyrics.lastIndex(where: { $0.time <= engine.elapsed + 0.05 }) ?? 0
+        if index != activeIndex { activeIndex = index }
+    }
+
+    static func parseLRC(_ content: String) -> [LyricLine] {
+        var result: [LyricLine] = []
+        for rawLine in content.components(separatedBy: .newlines) {
+            var times: [Double] = []
+            var cursor = rawLine.startIndex
+            while cursor < rawLine.endIndex, rawLine[cursor] == "[" {
+                guard let close = rawLine[cursor...].firstIndex(of: "]") else { break }
+                let tag = String(rawLine[rawLine.index(after: cursor)..<close])
+                if let t = parseLRCTime(tag) { times.append(t) }
+                cursor = rawLine.index(after: close)
+            }
+            let text = String(rawLine[cursor...]).trimmingCharacters(in: .whitespaces)
+            for t in times {
+                result.append(LyricLine(time: t, text: text))
+            }
+        }
+        return result.sorted { $0.time < $1.time }
+    }
+
+    static func parseLRCTime(_ tag: String) -> Double? {
+        let parts = tag.split(separator: ":")
+        guard parts.count == 2, let minute = Double(parts[0]) else { return nil }
+        let seconds = String(parts[1]).replacingOccurrences(of: ",", with: ".")
+        guard let second = Double(seconds) else { return nil }
+        return minute * 60 + second
+    }
+
     /// 右上角定时关闭按钮
     private var sleepButton: some View {
         Menu {
@@ -155,7 +264,7 @@ struct PlayerView: View {
             // 背后光晕
             RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .fill(AppTheme.coverGradient)
-                .frame(width: 246, height: 246)
+                .frame(width: 200, height: 200)
                 .blur(radius: 34)
                 .opacity(0.6)
 
@@ -182,7 +291,7 @@ struct PlayerView: View {
                             endRadius: 230
                         )
                         Image(systemName: engine.isPlaying ? "waveform" : "music.note")
-                            .font(.system(size: 84, weight: .light))
+                            .font(.system(size: 70, weight: .light))
                             .foregroundStyle(.white.opacity(0.95))
                             .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
                             .scaleEffect(engine.isPlaying ? 1.05 : 0.95)
@@ -191,7 +300,7 @@ struct PlayerView: View {
                     }
                 }
             }
-            .frame(width: 246, height: 246)
+            .frame(width: 200, height: 200)
             .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 30, style: .continuous)
@@ -283,7 +392,7 @@ struct PlayerView: View {
     }
 
     private var extraControls: some View {
-        HStack(spacing: 56) {
+        HStack(spacing: 26) {
             Button {
                 engine.shuffle.toggle()
             } label: {
@@ -307,8 +416,43 @@ struct PlayerView: View {
                 }
                 .foregroundStyle(engine.repeatMode == .off ? .white.opacity(0.5) : AppTheme.accent)
             }
+
+            // 倍速
+            Menu {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { value in
+                    Button(String(format: "%g 倍速", value)) {
+                        engine.setRate(Float(value))
+                    }
+                }
+            } label: {
+                VStack(spacing: 5) {
+                    Text(rateText)
+                        .font(.system(size: 17, weight: .semibold))
+                    Text("倍速")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(abs(engine.rate - 1.0) < 0.01 ? .white.opacity(0.5) : AppTheme.accent)
+                .frame(minWidth: 44)
+            }
+
+            // 均衡器
+            Button {
+                showEQ = true
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 18))
+                    Text("均衡器")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(engine.eqEnabled ? AppTheme.accent : .white.opacity(0.5))
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    private var rateText: String {
+        String(format: "%g", engine.rate) + "x"
     }
 
     private var repeatIcon: String {
@@ -331,4 +475,12 @@ struct PlayerView: View {
         let total = Int(seconds)
         return String(format: "%d:%02d", total / 60, total % 60)
     }
+}
+
+// MARK: - 歌词行
+
+struct LyricLine: Identifiable {
+    let id = UUID()
+    let time: Double
+    let text: String
 }
