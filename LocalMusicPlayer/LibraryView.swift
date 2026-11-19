@@ -116,6 +116,10 @@ struct LibraryView: View {
                     engine.savePlaybackState()
                 }
             }
+            .onChange(of: library.tracks.count) { _ in
+                // 扫描出新数据后，再尝试恢复上次播放
+                engine.restore(from: library.tracks)
+            }
         }
     }
 
@@ -190,7 +194,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("本地音乐 v1.7（定时·记忆播放）")
+                Text("本地音乐 v1.8（定时·记忆·自动排序）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
