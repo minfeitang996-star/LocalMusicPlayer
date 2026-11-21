@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -41,6 +41,8 @@ struct LibraryView: View {
             ZStack {
                 AppTheme.background.ignoresSafeArea()
                 VStack(spacing: 0) {
+                    searchBar
+                    toolRow
                     if !library.folders.isEmpty {
                         folderBar
                     }
@@ -54,49 +56,6 @@ struct LibraryView: View {
             }
             .navigationTitle("我的音乐")
             .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $searchText, prompt: "搜索歌名或歌手")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Button(showFavoriteOnly ? "只看收藏（已开）" : "只看收藏") {
-                            showFavoriteOnly.toggle()
-                            if showFavoriteOnly { showRecentOnly = false }
-                        }
-                        Button(showRecentOnly ? "最近播放（已开）" : "最近播放") {
-                            showRecentOnly.toggle()
-                            if showRecentOnly { showFavoriteOnly = false }
-                        }
-                    } label: {
-                        Image(systemName: showFavoriteOnly
-                              ? "heart.fill"
-                              : (showRecentOnly ? "clock.fill" : "line.3.horizontal.decrease.circle"))
-                    }
-                    .tint(showFavoriteOnly ? .pink : (showRecentOnly ? AppTheme.accent : .white))
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showImporter = true
-                        } label: {
-                            Label("导入音乐文件", systemImage: "plus")
-                        }
-                        Button {
-                            library.refresh()
-                        } label: {
-                            Label("刷新列表", systemImage: "arrow.clockwise")
-                        }
-                        if !library.tracks.isEmpty {
-                            Button(role: .destructive) {
-                                showDeleteAllConfirm = true
-                            } label: {
-                                Label("清空音乐库", systemImage: "trash")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
-            }
             .confirmationDialog("确定删除全部本地音乐吗？此操作不可撤销。",
                                 isPresented: $showDeleteAllConfirm,
                                 titleVisibility: .visible) {
@@ -195,6 +154,102 @@ struct LibraryView: View {
         }
     }
 
+    // MARK: 顶部搜索与工具条
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.45))
+
+            TextField("搜索歌名或歌手", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(.white)
+                .autocorrectionDisabled()
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white.opacity(0.35))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+    }
+
+    private var toolRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                toolButton(icon: showFavoriteOnly ? "heart.fill" : "heart",
+                           title: "收藏",
+                           active: showFavoriteOnly,
+                           tint: .pink) {
+                    showFavoriteOnly.toggle()
+                    if showFavoriteOnly { showRecentOnly = false }
+                }
+
+                toolButton(icon: showRecentOnly ? "clock.fill" : "clock",
+                           title: "最近播放",
+                           active: showRecentOnly,
+                           tint: AppTheme.accent) {
+                    showRecentOnly.toggle()
+                    if showRecentOnly { showFavoriteOnly = false }
+                }
+
+                toolButton(icon: "plus", title: "导入") {
+                    showImporter = true
+                }
+
+                toolButton(icon: "arrow.clockwise", title: "刷新") {
+                    library.refresh()
+                }
+
+                if !library.tracks.isEmpty {
+                    toolButton(icon: "trash", title: "清空") {
+                        showDeleteAllConfirm = true
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
+    private func toolButton(icon: String,
+                            title: String,
+                            active: Bool = false,
+                            tint: Color = AppTheme.accent,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .foregroundStyle(active ? Color.white : Color.white.opacity(0.6))
+            .background(
+                Capsule().fill(
+                    active
+                        ? AnyShapeStyle(tint.opacity(0.75))
+                        : AnyShapeStyle(Color.white.opacity(0.08))
+                )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: 文件夹分类
 
     private var folderBar: some View {
@@ -260,7 +315,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.2（续听·15秒·A-B·最近播放）")
+                Text("糖敏飞 v2.3（不抖动版）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
