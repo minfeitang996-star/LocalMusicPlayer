@@ -329,7 +329,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.5（含桌面小组件）")
+                Text("糖敏飞 v2.6（小组件不误报）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
