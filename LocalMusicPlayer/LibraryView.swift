@@ -246,7 +246,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("本地音乐 v1.8（定时·记忆·自动排序）")
+                Text("糖敏飞 v2.1（倍速·歌词·分类·均衡·自动恢复）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
