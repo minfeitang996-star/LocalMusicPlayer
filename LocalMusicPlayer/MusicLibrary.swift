@@ -25,6 +25,10 @@ final class MusicLibrary: ObservableObject {
     private let customFoldersKey = "customFolderNames"
     private let assignmentsKey = "trackFolderAssignments"
     private let durationCacheKey = "trackDurationCache"
+    private let folderOrderKey = "customFolderOrder"
+
+    /// 用户拖出来的文件夹顺序（首页那一排按钮和文件夹列表都按它排）
+    private var folderOrder: [String] = []
 
     /// 用户新建的文件夹（只存名字，和文件系统解耦，所以一定建得成功、一定看得见）
     private var customFolders: [String] = []
@@ -49,6 +53,9 @@ final class MusicLibrary: ObservableObject {
         }
         if let saved = UserDefaults.standard.dictionary(forKey: durationCacheKey) as? [String: Double] {
             durationCache = saved
+        }
+        if let saved = UserDefaults.standard.array(forKey: folderOrderKey) as? [String] {
+            folderOrder = saved
         }
         refresh()
     }
@@ -235,7 +242,47 @@ final class MusicLibrary: ObservableObject {
             }
         }
 
-        folders = set.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for name in folderOrder where set.contains(name) && !seen.contains(name) {
+            ordered.append(name)
+            seen.insert(name)
+        }
+        let rest = set.subtracting(seen).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        ordered.append(contentsOf: rest)
+
+        folders = ordered
+        if folderOrder != ordered {
+            folderOrder = ordered
+            UserDefaults.standard.set(ordered, forKey: folderOrderKey)
+        }
+    }
+
+    /// 拖动排序：把文件夹挪到新位置，首页那排按钮跟着一起变
+    func moveFolders(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var list = folders
+        let moving = source.sorted().compactMap { $0 < list.count ? list[$0] : nil }
+        guard !moving.isEmpty else { return }
+
+        for index in source.sorted(by: >) where index < list.count {
+            list.remove(at: index)
+        }
+
+        var insertAt = destination
+        for index in source.sorted() where index < destination { insertAt -= 1 }
+        insertAt = min(max(0, insertAt), list.count)
+        list.insert(contentsOf: moving, at: insertAt)
+
+        folderOrder = list
+        folders = list
+        UserDefaults.standard.set(list, forKey: folderOrderKey)
+    }
+
+    /// 恢复默认排序（按名字）
+    func resetFolderOrder() {
+        folderOrder = []
+        UserDefaults.standard.removeObject(forKey: folderOrderKey)
+        rebuildFolders()
     }
 
     /// 磁盘上每个目录里有多少个文件（refresh 时一次算好，界面直接查）
