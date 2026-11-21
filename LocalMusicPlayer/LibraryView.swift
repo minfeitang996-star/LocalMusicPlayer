@@ -186,6 +186,13 @@ struct LibraryView: View {
                     .foregroundStyle(.white.opacity(0.65))
 
                 if let folder = selectedFolder, !showRecentOnly, !showFavoriteOnly {
+                    let onDisk = library.diskFileCount(in: folder)
+                    if onDisk > 0 {
+                        Text("磁盘上这个文件夹里有 \(onDisk) 个文件，但没能识别成音乐")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .multilineTextAlignment(.center)
+                    }
                     Button {
                         showImporter = true
                     } label: {
@@ -476,7 +483,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.6（导入修好了）")
+                Text("糖敏飞 v3.7（没后缀也能认）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -754,11 +761,10 @@ struct FolderSheet: View {
         List {
             Section {
                 folderRow(title: "全部歌曲",
-                          subtitle: "共 \(library.tracks.count) 首",
+                          subtitle: allSubtitle,
                           folder: "",
                           showsMove: false)
             }
-
             Section {
                 if library.folders.isEmpty {
                     Text("还没有文件夹，在上面输入名字后点「新建」")
@@ -767,7 +773,7 @@ struct FolderSheet: View {
                 } else {
                     ForEach(library.folders, id: \.self) { folder in
                         folderRow(title: (folder as NSString).lastPathComponent,
-                                  subtitle: "\(library.songCount(in: folder)) 首歌",
+                                  subtitle: folderSubtitle(folder),
                                   folder: folder,
                                   showsMove: true)
                     }
@@ -792,6 +798,24 @@ struct FolderSheet: View {
             }
         }
 .listStyle(.insetGrouped)
+    }
+
+    private var allSubtitle: String {
+        let recognised = library.tracks.count
+        let onDisk = library.diskFileCount(in: "")
+        if onDisk > recognised {
+            return "共 \(recognised) 首（磁盘 \(onDisk) 个文件，\(onDisk - recognised) 个没识别成音乐）"
+        }
+        return "共 \(recognised) 首"
+    }
+
+    private func folderSubtitle(_ folder: String) -> String {
+        let recognised = library.songCount(in: folder)
+        let onDisk = library.diskFileCount(in: folder)
+        if onDisk > recognised {
+            return "\(recognised) 首歌（磁盘 \(onDisk) 个文件，\(onDisk - recognised) 个没识别）"
+        }
+        return "\(recognised) 首歌"
     }
 
     private func folderRow(title: String, subtitle: String, folder: String, showsMove: Bool) -> some View {
