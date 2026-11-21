@@ -517,7 +517,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.10（每个文件夹各记各的进度）")
+                Text("糖敏飞 v3.11（文件夹可拖动排序）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -699,6 +699,7 @@ struct FolderSheet: View {
     @State private var hint = ""
     @State private var addTarget: String? = nil
     @State private var showImporter = false
+    @State private var editMode: EditMode = .inactive
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -710,7 +711,15 @@ struct FolderSheet: View {
             }
             .navigationTitle("文件夹")
             .navigationBarTitleDisplayMode(.inline)
+            .environment(\.editMode, $editMode)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !library.folders.isEmpty {
+                        Button(editMode == .active ? "完成排序" : "排序") {
+                            withAnimation { editMode = editMode == .active ? .inactive : .active }
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { onDone() }
                 }
@@ -819,6 +828,9 @@ struct FolderSheet: View {
                                   folder: folder,
                                   showsMove: true)
                     }
+                    .onMove { from, to in
+                        library.moveFolders(fromOffsets: from, toOffset: to)
+                    }
                     .onDelete { indexSet in
                         let targets = indexSet.compactMap { idx -> String? in
                             guard idx < library.folders.count else { return nil }
@@ -828,7 +840,7 @@ struct FolderSheet: View {
                     }
                 }
             } header: {
-                Text("文件夹（点名字切换，左滑可删除）")
+                Text("文件夹（点名字切换，点「排序」可拖动，左滑删除）")
             }
 
             Section {
@@ -836,8 +848,11 @@ struct FolderSheet: View {
                     library.refresh()
                     hint = "已重新扫描，共 \(library.tracks.count) 首"
                 }
+                if !library.folders.isEmpty {
+                    Button("文件夹恢复默认排序（按名字）") { library.resetFolderOrder() }
+                }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.10")
+                Text("当前版本 v3.11")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -874,7 +889,10 @@ struct FolderSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { onChoose(folder) }
+            .onTapGesture {
+                // 排序模式下别误切文件夹
+                if editMode != .active { onChoose(folder) }
+            }
 
             if currentFolder == folder {
                 Image(systemName: "checkmark.circle.fill")
@@ -882,7 +900,9 @@ struct FolderSheet: View {
                     .foregroundStyle(.tint)
             }
 
-            if showsMove && !selectedIDs.isEmpty {
+            if editMode == .active {
+                EmptyView()
+            } else if showsMove && !selectedIDs.isEmpty {
                 Button {
                     let n = onMove(folder)
                     hint = n > 0 ? "已把 \(n) 首放进「\(title)」" : "没有可移动的歌"
