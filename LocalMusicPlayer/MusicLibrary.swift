@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import AVFoundation
 import Combine
 
@@ -57,6 +57,8 @@ final class MusicLibrary: ObservableObject {
 
     func refresh() {
         var found: [Track] = []
+        var rawDiskCounts: [String: Int] = [:]
+        var newDurationCache = durationCache
 
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .nameKey]
         guard let enumerator = fileManager.enumerator(
@@ -65,22 +67,25 @@ final class MusicLibrary: ObservableObject {
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
             tracks = []
+            diskCounts = [:]
             rebuildFolders()
             return
         }
 
-        var newDurationCache = durationCache
-
         for case let url as URL in enumerator {
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
+
+            let dirRel = relativeDir(url.deletingLastPathComponent())
+            rawDiskCounts[dirRel, default: 0] += 1
 
             var fileURL = url
             var fileName = url.lastPathComponent
             var ext = url.pathExtension.lowercased()
 
             // 一律先读文件头：抖音/西瓜的 .m3u8 其实是 m4a，很多下载文件后缀也写错
-            let realFormat = detectAudioExtension(fileURL)
+            let needsProbe = ext.isEmpty || ext == "m3u8" || ext == "ts" || !Self.supportedExtensions.contains(ext)
+            let realFormat = needsProbe ? detectAudioExtension(fileURL) : ext
 
             // 后缀是 m3u8/ts 但文件头不是音频，说明是真正的播放列表文本，跳过
             if (ext == "m3u8" || ext == "ts"), realFormat == nil { continue }
@@ -97,6 +102,9 @@ final class MusicLibrary: ObservableObject {
 
             // 跳过系统/隐藏辅助文件
             if fileName.hasPrefix("_") || fileName.hasPrefix(".") { continue }
+
+            // 后缀不认识、文件头也认不出的，不当成音乐（图片、视频、文本都会走到这里）
+            if !ext.isEmpty, !Self.supportedExtensions.contains(ext), realFormat == nil { continue }
 
             let base = fileURL.deletingPathExtension().lastPathComponent
             var title = base.trimmingCharacters(in: .whitespaces)
@@ -116,13 +124,8 @@ final class MusicLibrary: ObservableObject {
             let size = Int64(values.fileSize ?? 0)
             let cacheKey = "\(rel)|\(size)"
 
-            let duration: Double
-            if let cached = newDurationCache[cacheKey] {
-                duration = cached
-            } else {
-                duration = (try? AVAudioPlayer(contentsOf: fileURL))?.duration ?? 0
-                if duration > 0 { newDurationCache[cacheKey] = duration }
-            }
+            // 时长只查缓存，不再在这里解析（几千个文件同步解析会把界面卡死）
+            let duration = newDurationCache[cacheKey] ?? 0
 
             found.append(Track(
                 url: fileURL,
@@ -150,6 +153,18 @@ final class MusicLibrary: ObservableObject {
             saveDurations()
         }
 
+        // 每个目录里有多少个文件（含子目录），直接给界面查，避免每次都去遍历磁盘
+        var totals: [String: Int] = [:]
+        for (dir, n) in rawDiskCounts {
+            var d = dir
+            while true {
+                totals[d, default: 0] += n
+                if d.isEmpty { break }
+                d = (d as NSString).deletingLastPathComponent
+            }
+        }
+        diskCounts = totals
+
         // 诊断：Documents 里到底有哪些文件（不超过 6 个名字）
         let allNames = (try? fileManager.contentsOfDirectory(atPath: documentsURL.path)) ?? []
         let visibleNames = allNames.filter { !$0.hasPrefix(".") }
@@ -160,6 +175,38 @@ final class MusicLibrary: ObservableObject {
         diagnostics = diag
 
         rebuildFolders()
+        fillDurationsAsync()
+    }
+
+    /// 后台补齐时长，补完再刷新界面，不阻塞滚动和点击
+    private func fillDurationsAsync() {
+        guard !durationFilling else { return }
+        let pending = tracks.filter { $0.duration <= 0 }.map { ($0.id, $0.url, $0.fileSize) }
+        guard !pending.isEmpty else { return }
+        durationFilling = true
+
+        DispatchQueue.global(qos: .utility).async {
+            var resolved: [(id: String, duration: Double, key: String)] = []
+            for item in pending {
+                let d = (try? AVAudioPlayer(contentsOf: item.1))?.duration ?? 0
+                if d > 0 {
+                    resolved.append((item.0, d, "\(item.0)|\(item.2)"))
+                }
+            }
+            Task { @MainActor [self] in
+                self.durationFilling = false
+                for record in resolved {
+                    self.durationCache[record.key] = record.duration
+                    if let index = self.tracks.firstIndex(where: { $0.id == record.id }) {
+                        self.tracks[index].duration = record.duration
+                    }
+                }
+                if !resolved.isEmpty {
+                    self.saveDurations()
+                    self.rebuildFolders()
+                }
+            }
+        }
     }
 
     /// 重新计算文件夹列表：用户自建的 + 磁盘上真实存在的子目录
@@ -187,24 +234,14 @@ final class MusicLibrary: ObservableObject {
         folders = set.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    /// 磁盘上每个目录里有多少个文件（refresh 时一次算好，界面直接查）
+    private var diskCounts: [String: Int] = [:]
+    private var durationFilling = false
+
     /// 磁盘上这个文件夹里实际有多少个文件（用来排查“文件放进去了却没识别成歌”）
     func diskFileCount(in folder: String) -> Int {
         let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dir = name.isEmpty ? documentsURL : documentsURL.appendingPathComponent(name, isDirectory: true)
-        guard let en = fileManager.enumerator(
-            at: dir,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else { return 0 }
-
-        var count = 0
-        for case let u as URL in en {
-            if let v = try? u.resourceValues(forKeys: [.isRegularFileKey]), v.isRegularFile == true,
-               !u.lastPathComponent.hasPrefix(".") {
-                count += 1
-            }
-        }
-        return count
+        return diskCounts[name] ?? 0
     }
 
     /// 这首歌现在归属哪个文件夹（用户手动分组的优先，其次看文件实际所在目录）
@@ -247,20 +284,27 @@ final class MusicLibrary: ObservableObject {
 
     /// 取文件相对 App 文档目录的完整路径
     private func relativePath(of url: URL) -> String {
-        let file = url.path
-        let base = documentsURL.path
-        guard file.hasPrefix(base) else { return url.lastPathComponent }
-        var rel = String(file.dropFirst(base.count))
-        while rel.hasPrefix("/") { rel.removeFirst() }
-        return rel
+        let rel = relativeDir(url)
+        return rel.isEmpty ? url.lastPathComponent : rel
     }
 
     /// 取某个目录相对 App 文档目录的路径（根目录返回空字符串）
+    /// 这里同时兼容 /var 与 /private/var 两种写法，否则子目录里的歌会被当成根目录的歌
     private func relativeDir(_ url: URL) -> String {
-        let dir = url.path
-        let base = documentsURL.path
-        guard dir.hasPrefix(base) else { return "" }
-        var rel = String(dir.dropFirst(base.count))
+        let base = documentsURL.standardizedFileURL.pathComponents
+        let target = url.standardizedFileURL.pathComponents
+
+        if target.count >= base.count, Array(target.prefix(base.count)) == base {
+            return target.dropFirst(base.count).joined(separator: "/")
+        }
+
+        var b = documentsURL.standardizedFileURL.path
+        var t = url.standardizedFileURL.path
+        if t.hasPrefix("/private/") { t = String(t.dropFirst("/private".count)) }
+        if b.hasPrefix("/private/") { b = String(b.dropFirst("/private".count)) }
+
+        guard t.hasPrefix(b) else { return "" }
+        var rel = String(t.dropFirst(b.count))
         while rel.hasPrefix("/") { rel.removeFirst() }
         return rel
     }
@@ -412,6 +456,13 @@ final class MusicLibrary: ObservableObject {
             importMessage = "没有选中文件"
         }
         return ok
+    }
+
+    /// 这个 URL 是不是就在 App 自己的文档目录里
+    private func isInsideDocuments(_ url: URL) -> Bool {
+        let base = documentsURL.standardizedFileURL.pathComponents
+        let target = url.standardizedFileURL.pathComponents
+        return target.count >= base.count && Array(target.prefix(base.count)) == base
     }
 
     /// 用系统文件协调器复制（文档选择器返回的文件必须这样读，否则经常被拒）
