@@ -17,7 +17,7 @@ final class MusicLibrary: ObservableObject {
 
     /// 常见音频扩展名（仅用于减少误扫，不作为硬性过滤条件）
     static let supportedExtensions: Set<String> = [
-        "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "caf", "flac", "mp4", "ogg", "opus", "amr"
+        "mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "caf", "flac", "mp4", "ogg", "opus", "amr", "m3u8", "ts"
     ]
 
     private let fileManager = FileManager.default
@@ -75,14 +75,32 @@ final class MusicLibrary: ObservableObject {
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true else { continue }
 
-            let fileName = url.lastPathComponent
+            var fileURL = url
+            var fileName = url.lastPathComponent
+            var ext = url.pathExtension.lowercased()
+
+            // 抖音/西瓜下载下来的 .m3u8 经常其实是 m4a/mp3：按文件头纠正后缀，才能正常播放
+            if ext == "m3u8" || ext == "ts" {
+                if let real = detectAudioExtension(fileURL), real != ext {
+                    let fixed = fileURL.deletingPathExtension().appendingPathExtension(real)
+                    if !fileManager.fileExists(atPath: fixed.path),
+                       (try? fileManager.moveItem(at: fileURL, to: fixed)) != nil {
+                        fileURL = fixed
+                        fileName = fixed.lastPathComponent
+                        ext = real
+                    }
+                } else {
+                    // 真的是 HLS 播放列表文本，不是能直接播的音频，先跳过
+                    continue
+                }
+            }
+
             // 跳过明显的非音频文件：有扩展名但不在列表里
-            let ext = url.pathExtension.lowercased()
             if !ext.isEmpty, !Self.supportedExtensions.contains(ext) { continue }
             // 跳过系统/隐藏辅助文件
             if fileName.hasPrefix("_") || fileName.hasPrefix(".") { continue }
 
-            let base = url.deletingPathExtension().lastPathComponent
+            let base = fileURL.deletingPathExtension().lastPathComponent
             var title = base.trimmingCharacters(in: .whitespaces)
             var artist: String? = nil
 
@@ -96,7 +114,7 @@ final class MusicLibrary: ObservableObject {
                 }
             }
 
-            let rel = relativePath(of: url)
+            let rel = relativePath(of: fileURL)
             let size = Int64(values.fileSize ?? 0)
             let cacheKey = "\(rel)|\(size)"
 
@@ -104,19 +122,19 @@ final class MusicLibrary: ObservableObject {
             if let cached = newDurationCache[cacheKey] {
                 duration = cached
             } else {
-                duration = (try? AVAudioPlayer(contentsOf: url))?.duration ?? 0
+                duration = (try? AVAudioPlayer(contentsOf: fileURL))?.duration ?? 0
                 if duration > 0 { newDurationCache[cacheKey] = duration }
             }
 
             found.append(Track(
-                url: url,
+                url: fileURL,
                 fileName: fileName,
                 relPath: rel,
                 title: title,
                 artist: artist,
                 duration: duration,
                 fileSize: size,
-                folder: relativeFolder(of: url)
+                folder: relativeFolder(of: fileURL)
             ))
         }
 
@@ -252,10 +270,13 @@ final class MusicLibrary: ObservableObject {
 
                 try fileManager.copyItem(at: url, to: target)
 
-                // 没有扩展名的文件：读文件头判断真实格式，补上后缀，方便系统识别
-                if target.pathExtension.isEmpty, let detected = detectAudioExtension(target) {
-                    let newURL = target.deletingPathExtension().appendingPathExtension(detected)
-                    try? fileManager.moveItem(at: target, to: newURL)
+                // 没有扩展名、或者后缀是 .m3u8/.ts 的：读文件头判断真实格式，补正后缀
+                let extNow = target.pathExtension.lowercased()
+                if extNow.isEmpty || extNow == "m3u8" || extNow == "ts" {
+                    if let detected = detectAudioExtension(target), detected != extNow {
+                        let newURL = target.deletingPathExtension().appendingPathExtension(detected)
+                        try? fileManager.moveItem(at: target, to: newURL)
+                    }
                 }
 
                 ok += 1
