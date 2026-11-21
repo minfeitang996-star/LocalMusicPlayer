@@ -264,11 +264,25 @@ final class MusicLibrary: ObservableObject {
 
     // MARK: - 导入
 
-    /// 把外部选择的文件复制进 App 的 Documents 目录（不看扩展名，一律接收）
-    func importFiles(_ urls: [URL]) {
+    /// 把外部选择的文件复制进 App 文档目录；folder 非空时直接复制进那个文件夹里
+    func importFiles(_ urls: [URL], into folder: String = "", notify: Bool = true) {
         var ok = 0
         var failed = 0
         var firstFailedName: String? = nil
+
+        let folderName = sanitizeFolderName(folder)
+        let targetDir = folderName.isEmpty
+            ? documentsURL
+            : documentsURL.appendingPathComponent(folderName, isDirectory: true)
+
+        if !folderName.isEmpty {
+            try? fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            if !customFolders.contains(folderName) {
+                customFolders.append(folderName)
+                customFolders.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+                saveCustomFolders()
+            }
+        }
 
         for url in urls {
             let didAccess = url.startAccessingSecurityScopedResource()
@@ -278,7 +292,7 @@ final class MusicLibrary: ObservableObject {
                 let baseName = url.deletingPathExtension().lastPathComponent
                 let ext = url.pathExtension.lowercased()
 
-                var target = documentsURL.appendingPathComponent(url.lastPathComponent)
+                var target = targetDir.appendingPathComponent(url.lastPathComponent)
                 var counter = 2
                 while fileManager.fileExists(atPath: target.path) {
                     let newName = ext.isEmpty
@@ -309,10 +323,13 @@ final class MusicLibrary: ObservableObject {
 
         refresh()
 
+        guard notify else { return }
+
+        let whereText = folderName.isEmpty ? "" : "到「\(folderName)」"
         if ok > 0 && failed == 0 {
-            importMessage = "已导入 \(ok) 首音乐"
+            importMessage = "已添加 \(ok) 首\(whereText)"
         } else if ok > 0 && failed > 0 {
-            importMessage = "成功 \(ok) 首，失败 \(failed) 首（文件可能被系统加密或读取受限）"
+            importMessage = "成功 \(ok) 首，失败 \(failed) 首\(whereText)（文件可能被系统加密或读取受限）"
         } else if failed > 0 {
             importMessage = "导入失败：\(firstFailedName ?? "文件") 读取不了，试着先把它们存到「文件」App 再导入"
         } else {
