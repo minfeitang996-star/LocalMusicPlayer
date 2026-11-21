@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import AVFoundation
 import Combine
 
@@ -85,7 +85,8 @@ final class MusicLibrary: ObservableObject {
             // 后缀是 m3u8/ts 但文件头不是音频，说明是真正的播放列表文本，跳过
             if (ext == "m3u8" || ext == "ts"), realFormat == nil { continue }
 
-            if let real = realFormat, real != ext, ext != "mp4",
+            let targetExt = realFormat ?? (ext.isEmpty ? "mp3" : nil)
+            if let real = targetExt, real != ext, ext != "mp4",
                ext.isEmpty || !Self.supportedExtensions.contains(ext) || ext == "m3u8" || ext == "ts" {
                 if let fixed = normalizeExtension(fileURL, real: real) {
                     fileURL = fixed
@@ -122,9 +123,6 @@ final class MusicLibrary: ObservableObject {
                 duration = (try? AVAudioPlayer(contentsOf: fileURL))?.duration ?? 0
                 if duration > 0 { newDurationCache[cacheKey] = duration }
             }
-
-            // 后缀不认识的文件，只有系统真的能解析成音频才收进列表
-            if ext.isEmpty || !Self.supportedExtensions.contains(ext), duration <= 0 { continue }
 
             found.append(Track(
                 url: fileURL,
@@ -187,6 +185,26 @@ final class MusicLibrary: ObservableObject {
         }
 
         folders = set.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// 磁盘上这个文件夹里实际有多少个文件（用来排查“文件放进去了却没识别成歌”）
+    func diskFileCount(in folder: String) -> Int {
+        let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dir = name.isEmpty ? documentsURL : documentsURL.appendingPathComponent(name, isDirectory: true)
+        guard let en = fileManager.enumerator(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return 0 }
+
+        var count = 0
+        for case let u as URL in en {
+            if let v = try? u.resourceValues(forKeys: [.isRegularFileKey]), v.isRegularFile == true,
+               !u.lastPathComponent.hasPrefix(".") {
+                count += 1
+            }
+        }
+        return count
     }
 
     /// 这首歌现在归属哪个文件夹（用户手动分组的优先，其次看文件实际所在目录）
