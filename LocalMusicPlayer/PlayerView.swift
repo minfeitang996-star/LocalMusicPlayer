@@ -3,49 +3,154 @@ import UIKit
 
 // MARK: - 配色
 
+// MARK: - 主题
+
+enum PlayerTheme: String, CaseIterable, Identifiable {
+    case midnight, ocean, sunset, forest, graphite, sakura
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .midnight: return "午夜紫"
+        case .ocean:    return "深海蓝"
+        case .sunset:   return "落日橙"
+        case .forest:   return "森野绿"
+        case .graphite: return "石墨灰"
+        case .sakura:   return "樱花粉"
+        }
+    }
+
+    var accent: Color {
+        switch self {
+        case .midnight: return Color(red: 0.66, green: 0.46, blue: 1.00)
+        case .ocean:    return Color(red: 0.36, green: 0.72, blue: 1.00)
+        case .sunset:   return Color(red: 1.00, green: 0.58, blue: 0.32)
+        case .forest:   return Color(red: 0.36, green: 0.88, blue: 0.64)
+        case .graphite: return Color(red: 0.88, green: 0.90, blue: 0.94)
+        case .sakura:   return Color(red: 1.00, green: 0.60, blue: 0.78)
+        }
+    }
+
+    var glow: Color {
+        switch self {
+        case .midnight: return Color(red: 0.40, green: 0.22, blue: 0.82)
+        case .ocean:    return Color(red: 0.08, green: 0.40, blue: 0.86)
+        case .sunset:   return Color(red: 0.88, green: 0.34, blue: 0.16)
+        case .forest:   return Color(red: 0.10, green: 0.55, blue: 0.36)
+        case .graphite: return Color(red: 0.34, green: 0.35, blue: 0.40)
+        case .sakura:   return Color(red: 0.86, green: 0.26, blue: 0.56)
+        }
+    }
+
+    var bgColors: [Color] {
+        switch self {
+        case .midnight: return [Color(red: 0.10, green: 0.07, blue: 0.17), Color(red: 0.03, green: 0.02, blue: 0.06)]
+        case .ocean:    return [Color(red: 0.05, green: 0.10, blue: 0.17), Color(red: 0.02, green: 0.03, blue: 0.07)]
+        case .sunset:   return [Color(red: 0.15, green: 0.07, blue: 0.06), Color(red: 0.05, green: 0.02, blue: 0.03)]
+        case .forest:   return [Color(red: 0.05, green: 0.13, blue: 0.11), Color(red: 0.02, green: 0.04, blue: 0.04)]
+        case .graphite: return [Color(red: 0.11, green: 0.11, blue: 0.12), Color(red: 0.04, green: 0.04, blue: 0.05)]
+        case .sakura:   return [Color(red: 0.15, green: 0.07, blue: 0.12), Color(red: 0.05, green: 0.02, blue: 0.05)]
+        }
+    }
+
+    var background: LinearGradient {
+        LinearGradient(colors: bgColors, startPoint: .top, endPoint: .bottom)
+    }
+
+    var coverGradient: LinearGradient {
+        switch self {
+        case .midnight:
+            return LinearGradient(colors: [Color(red: 0.46, green: 0.30, blue: 0.96),
+                                           Color(red: 0.74, green: 0.30, blue: 0.86),
+                                           Color(red: 0.20, green: 0.08, blue: 0.36)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .ocean:
+            return LinearGradient(colors: [Color(red: 0.22, green: 0.62, blue: 0.98),
+                                           Color(red: 0.16, green: 0.82, blue: 0.86),
+                                           Color(red: 0.05, green: 0.18, blue: 0.42)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .sunset:
+            return LinearGradient(colors: [Color(red: 1.00, green: 0.62, blue: 0.26),
+                                           Color(red: 0.94, green: 0.30, blue: 0.36),
+                                           Color(red: 0.34, green: 0.08, blue: 0.18)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .forest:
+            return LinearGradient(colors: [Color(red: 0.26, green: 0.78, blue: 0.52),
+                                           Color(red: 0.16, green: 0.66, blue: 0.64),
+                                           Color(red: 0.05, green: 0.22, blue: 0.18)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .graphite:
+            return LinearGradient(colors: [Color(red: 0.55, green: 0.56, blue: 0.60),
+                                           Color(red: 0.32, green: 0.33, blue: 0.37),
+                                           Color(red: 0.12, green: 0.12, blue: 0.14)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .sakura:
+            return LinearGradient(colors: [Color(red: 1.00, green: 0.62, blue: 0.78),
+                                           Color(red: 0.80, green: 0.40, blue: 0.92),
+                                           Color(red: 0.30, green: 0.10, blue: 0.28)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+}
+
+enum ThemeStore {
+    static let key = "playerThemeRaw"
+    /// 内存缓存：列表每行都要取主题色，不能每次都读 UserDefaults
+    private static var cached: PlayerTheme?
+
+    static var current: PlayerTheme {
+        if let cached { return cached }
+        let theme = PlayerTheme(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .midnight
+        cached = theme
+        return theme
+    }
+
+    static func set(_ theme: PlayerTheme) {
+        cached = theme
+        UserDefaults.standard.set(theme.rawValue, forKey: key)
+        NotificationCenter.default.post(name: .playerThemeChanged, object: nil)
+    }
+}
+
+extension Notification.Name {
+    static let playerThemeChanged = Notification.Name("playerThemeChanged")
+}
+
 enum AppTheme {
-    static let accent = Color(red: 0.36, green: 0.72, blue: 1.0)
-
-    static let background = LinearGradient(
-        colors: [
-            Color(red: 0.07, green: 0.08, blue: 0.13),
-            Color(red: 0.03, green: 0.03, blue: 0.06)
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-    )
-
-    static let coverGradient = LinearGradient(
-        colors: [
-            Color(red: 0.26, green: 0.42, blue: 0.86),
-            Color(red: 0.55, green: 0.30, blue: 0.80)
-        ],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+    static var accent: Color { ThemeStore.current.accent }
+    static var background: LinearGradient { ThemeStore.current.background }
+    static var coverGradient: LinearGradient { ThemeStore.current.coverGradient }
 }
 
 // MARK: - 播放页
 
 struct PlayerView: View {
     @EnvironmentObject private var engine: AudioEngine
+    @EnvironmentObject private var progress: PlaybackProgress
     @Environment(\.dismiss) private var dismiss
 
     @State private var dragValue: Double?
     @State private var lyrics: [LyricLine] = []
     @State private var activeIndex = 0
     @State private var showEQ = false
+    @State private var showThemePicker = false
+    @State private var theme: PlayerTheme = ThemeStore.current
+    @State private var spinOffset: Double = 0
+    @State private var spinStart: Date = Date()
+
+    private let spinSpeed: Double = 18   // 每秒转多少度，20 秒一圈
 
     var body: some View {
         ZStack {
+            theme.background
+                .ignoresSafeArea()
+
             RadialGradient(
-                colors: [
-                    Color(red: 0.16, green: 0.20, blue: 0.38),
-                    Color(red: 0.04, green: 0.04, blue: 0.08)
-                ],
+                colors: [theme.glow.opacity(0.32), Color.clear],
                 center: .top,
                 startRadius: 40,
-                endRadius: 700
+                endRadius: 760
             )
             .ignoresSafeArea()
 
@@ -90,10 +195,25 @@ struct PlayerView: View {
             updateActiveLine()
         }
         .onChange(of: engine.current) { _ in loadLyrics() }
-        .onChange(of: engine.elapsed) { _ in updateActiveLine() }
+        .onChange(of: progress.elapsed) { _ in updateActiveLine() }
+        .onChange(of: engine.isPlaying) { playing in
+            // 唱片旋转：播放时开始计时，暂停时把已经转过的角度存下来冻住
+            if playing {
+                spinStart = Date()
+            } else {
+                spinOffset = (spinOffset + Date().timeIntervalSince(spinStart) * spinSpeed)
+                    .truncatingRemainder(dividingBy: 360)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .playerThemeChanged)) { _ in
+            theme = ThemeStore.current
+        }
         .sheet(isPresented: $showEQ) {
             EqualizerView()
                 .environmentObject(engine)
+        }
+        .sheet(isPresented: $showThemePicker) {
+            ThemePickerView()
         }
         .alert("提示", isPresented: Binding(
             get: { engine.sleepNotice != nil },
@@ -129,7 +249,10 @@ struct PlayerView: View {
 
             Spacer()
 
-            sleepButton
+            HStack(spacing: 8) {
+                themeButton
+                sleepButton
+            }
         }
         .padding(.horizontal, 8)
         .padding(.top, 12)
@@ -196,7 +319,7 @@ struct PlayerView: View {
 
     private func updateActiveLine() {
         guard !lyrics.isEmpty else { return }
-        let index = lyrics.lastIndex(where: { $0.time <= engine.elapsed + 0.05 }) ?? 0
+        let index = lyrics.lastIndex(where: { $0.time <= progress.elapsed + 0.05 }) ?? 0
         if index != activeIndex { activeIndex = index }
     }
 
@@ -225,6 +348,19 @@ struct PlayerView: View {
         let seconds = String(parts[1]).replacingOccurrences(of: ",", with: ".")
         guard let second = Double(seconds) else { return nil }
         return minute * 60 + second
+    }
+
+    /// 右上角主题按钮
+    private var themeButton: some View {
+        Button {
+            showThemePicker = true
+        } label: {
+            Image(systemName: "paintpalette")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 38)
+                .background(Color.white.opacity(0.08), in: Capsule())
+        }
+        .tint(theme.accent)
     }
 
     /// 右上角定时关闭按钮
@@ -260,75 +396,83 @@ struct PlayerView: View {
         .tint(.white.opacity(0.85))
     }
 
-    private var cover: some View {        ZStack {
-            // 背后光晕
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(AppTheme.coverGradient)
-                .frame(width: 200, height: 200)
-                .blur(radius: 34)
-                .opacity(0.6)
+    private var coverArt: some View {
+        Group {
+            if let artwork = engine.artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                ZStack {
+                    theme.coverGradient
 
-            Group {
-                if let artwork = engine.artwork {
-                    Image(uiImage: artwork)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                } else {
-                    ZStack {
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.30, green: 0.48, blue: 0.96),
-                                Color(red: 0.63, green: 0.33, blue: 0.88),
-                                Color(red: 0.24, green: 0.09, blue: 0.40)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        RadialGradient(
-                            colors: [Color.white.opacity(0.38), Color.clear],
-                            center: .topLeading,
-                            startRadius: 6,
-                            endRadius: 230
-                        )
-                        Image(systemName: engine.isPlaying ? "waveform" : "music.note")
-                            .font(.system(size: 70, weight: .light))
-                            .foregroundStyle(.white.opacity(0.95))
-                            .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-                            .scaleEffect(engine.isPlaying ? 1.05 : 0.95)
-                            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true),
-                                       value: engine.isPlaying)
-                    }
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.35), Color.clear],
+                        center: .topLeading,
+                        startRadius: 6,
+                        endRadius: 230
+                    )
+
+                    Image(systemName: engine.isPlaying ? "waveform" : "music.note")
+                        .font(.system(size: 66, weight: .light))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
                 }
             }
-            .frame(width: 200, height: 200)
-            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        }
+        .frame(width: 196, height: 196)
+        .clipShape(Circle())
+    }
+
+    private var cover: some View {
+        ZStack {
+            // 背后光晕
+            Circle()
+                .fill(theme.coverGradient)
+                .frame(width: 214, height: 214)
+                .blur(radius: 38)
+                .opacity(0.62)
+
+            // 唱片：播放时旋转，暂停时冻在当前角度
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !engine.isPlaying)) { context in
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 0.05, green: 0.05, blue: 0.07))
+                        .frame(width: 244, height: 244)
+
+                    ForEach(0..<6, id: \.self) { i in
+                        Circle()
+                            .stroke(Color.white.opacity(0.055), lineWidth: 1)
+                            .frame(width: 236 - CGFloat(i) * 8, height: 236 - CGFloat(i) * 8)
+                    }
+
+                    coverArt
+
+                    Circle()
+                        .fill(Color.black.opacity(0.55))
+                        .frame(width: 36, height: 36)
+                    Circle()
+                        .fill(Color.white.opacity(0.15))
+                        .frame(width: 11, height: 11)
+                }
+                .rotationEffect(.degrees(spinAngle(at: context.date)))
+            }
+            .frame(width: 244, height: 244)
             .overlay {
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                Circle()
                     .stroke(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.40), Color.white.opacity(0.06)],
+                            colors: [Color.white.opacity(0.30), Color.white.opacity(0.04)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
                         lineWidth: 1
                     )
+                    .frame(width: 244, height: 244)
             }
-            .overlay {
-                // 玻璃高光
-                RoundedRectangle(cornerRadius: 30, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.20), Color.clear],
-                            startPoint: .topLeading,
-                            endPoint: .center
-                        )
-                    )
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: Color(red: 0.32, green: 0.26, blue: 0.88).opacity(0.55),
-                    radius: 30, x: 0, y: 18)
+            .shadow(color: theme.glow.opacity(0.55), radius: 30, x: 0, y: 18)
             .shadow(color: Color.black.opacity(0.55), radius: 14, x: 0, y: 6)
-            .contentShape(Rectangle())
+            .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 20)
                     .onEnded { value in
@@ -342,11 +486,18 @@ struct PlayerView: View {
         }
     }
 
+    private func spinAngle(at date: Date) -> Double {
+        let base = engine.isPlaying
+            ? spinOffset + date.timeIntervalSince(spinStart) * spinSpeed
+            : spinOffset
+        return base.truncatingRemainder(dividingBy: 360)
+    }
+
     private var progressArea: some View {
         VStack(spacing: 8) {
             Slider(
                 value: Binding(
-                    get: { dragValue ?? engine.elapsed },
+                    get: { dragValue ?? progress.elapsed },
                     set: { dragValue = $0 }
                 ),
                 in: 0...max(engine.duration, 0.1),
@@ -359,17 +510,17 @@ struct PlayerView: View {
                     }
                 }
             )
-            .tint(.white)
+            .tint(theme.accent)
 
             HStack {
-                Text(timeText(dragValue ?? engine.elapsed))
+                Text(timeText(dragValue ?? progress.elapsed))
                 Spacer()
                 if let a = engine.abStart {
                     Text(abLabel(a: a, b: engine.abEnd))
                         .foregroundStyle(AppTheme.accent.opacity(0.95))
                 }
                 Spacer()
-                Text("-" + timeText(max(0, engine.duration - (dragValue ?? engine.elapsed))))
+                Text("-" + timeText(max(0, engine.duration - (dragValue ?? progress.elapsed))))
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.white.opacity(0.6))
@@ -544,4 +695,142 @@ struct LyricLine: Identifiable {
     let id = UUID()
     let time: Double
     let text: String
+}
+
+// MARK: - 主题选择
+
+struct ThemePickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: PlayerTheme = ThemeStore.current
+
+    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 14) {
+                    ForEach(PlayerTheme.allCases) { theme in
+                        Button {
+                            selected = theme
+                            ThemeStore.set(theme)
+                        } label: {
+                            VStack(spacing: 10) {
+                                ZStack {
+                                    Circle()
+                                        .fill(theme.coverGradient)
+                                        .frame(width: 64, height: 64)
+                                    Image(systemName: "music.note")
+                                        .font(.system(size: 24, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+
+                                Text(theme.name)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+
+                                Text(selected == theme ? "使用中" : "点击切换")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(selected == theme ? theme.accent : Color.white.opacity(0.45))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(LinearGradient(colors: theme.bgColors,
+                                                         startPoint: .topLeading,
+                                                         endPoint: .bottomTrailing))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .stroke(selected == theme ? theme.accent : Color.white.opacity(0.08),
+                                            lineWidth: selected == theme ? 1.6 : 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(red: 0.03, green: 0.03, blue: 0.05).ignoresSafeArea())
+            .navigationTitle("选择主题")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .tint(.white)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 主题选择
+
+struct ThemePickerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: PlayerTheme = ThemeStore.current
+
+    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 14) {
+                    ForEach(PlayerTheme.allCases) { item in
+                        Button {
+                            selected = item
+                            ThemeStore.set(item)
+                        } label: {
+                            themeCard(item)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+            .background(Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea())
+            .navigationTitle("选择主题")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .tint(selected.accent)
+                }
+            }
+        }
+    }
+
+    private func themeCard(_ item: PlayerTheme) -> some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(item.coverGradient)
+                    .frame(width: 64, height: 64)
+                    .shadow(color: item.glow.opacity(0.6), radius: 12, y: 6)
+                Image(systemName: "music.note")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(spacing: 3) {
+                Text(item.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(selected == item ? "使用中" : "点击切换")
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected == item ? item.accent : Color.white.opacity(0.45))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(colors: item.bgColors, startPoint: .topLeading, endPoint: .bottomTrailing))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(selected == item ? item.accent : Color.white.opacity(0.10),
+                        lineWidth: selected == item ? 1.8 : 1)
+        )
+    }
 }
