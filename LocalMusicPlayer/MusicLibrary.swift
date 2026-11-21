@@ -282,6 +282,9 @@ final class MusicLibrary: ObservableObject {
 
     // MARK: - 导入
 
+    /// 导入失败的具体原因（给界面弹窗用）
+    @Published var importDetail: String?
+
     /// 把外部选择的文件复制进 App 文档目录；folder 非空时直接复制进那个文件夹里
     /// 返回成功导入的数量
     @discardableResult
@@ -290,6 +293,7 @@ final class MusicLibrary: ObservableObject {
         var failed = 0
         var skippedFolders = 0
         var firstFailedName: String? = nil
+        var detailErrors: [String] = []
 
         let folderName = sanitizeFolderName(folder)
         let targetDir = folderName.isEmpty
@@ -328,22 +332,53 @@ final class MusicLibrary: ObservableObject {
                 counter += 1
             }
 
-            var copied = copyCoordinated(from: rawURL, to: target)
+            var copied = false
+            var lastError = ""
 
+            // 情况一：选中的就是 App 自己容器里的文件（文件选择器里进的就是这个目录）
+            // 这种直接移动最稳，不经过任何跨容器权限
+            if rawURL.isFileURL,
+               rawURL.standardizedFileURL.path.hasPrefix(documentsURL.standardizedFileURL.path) {
+                do {
+                    try fileManager.moveItem(at: rawURL, to: target)
+                    copied = true
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            }
+
+            // 情况二：系统文件协调器复制
             if !copied {
-                // 兜底：直接按字节读出来再写进去，绕开某些文件提供方的复制限制
+                copied = copyCoordinated(from: rawURL, to: target)
+            }
+
+            // 情况三：整段读出再写入
+            if !copied {
                 if let data = try? Data(contentsOf: rawURL), (try? data.write(to: target)) != nil {
                     copied = true
-                    if (try? fileManager.removeItem(at: rawURL)) == nil {
-                        // 忽略：源文件在别处，删不掉也不影响
+                }
+            }
+
+            // 情况四：分批流式读写（大文件也能走通）
+            if !copied, let src = try? FileHandle(forReadingFrom: rawURL) {
+                fileManager.createFile(atPath: target.path, contents: nil)
+                if let dst = try? FileHandle(forWritingTo: target) {
+                    var wrote = false
+                    while let chunk = try? src.read(upToCount: 1 << 20) {
+                        guard let data = chunk, !data.isEmpty else { break }
+                        try? dst.write(contentsOf: data)
+                        wrote = true
                     }
+                    try? dst.close()
+                    try? src.close()
+                    if wrote { copied = true }
                 }
             }
 
             guard copied else {
                 failed += 1
                 if firstFailedName == nil { firstFailedName = rawURL.lastPathComponent }
-                print("导入失败 \(rawURL.lastPathComponent)")
+                detailErrors.append("\(rawURL.lastPathComponent)：\(lastError.isEmpty ? "系统拒绝读取这个文件" : lastError)")
                 continue
             }
 
@@ -360,6 +395,8 @@ final class MusicLibrary: ObservableObject {
         }
 
         refresh()
+
+        importDetail = detailErrors.isEmpty ? nil : detailErrors.prefix(3).joined(separator: "\n")
 
         guard notify else { return ok }
 
