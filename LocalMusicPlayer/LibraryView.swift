@@ -16,9 +16,7 @@ struct LibraryView: View {
     @State private var theme: PlayerTheme = ThemeStore.current
     @State private var selectMode = false
     @State private var selectedIDs: Set<String> = []
-    @State private var showMoveSheet = false
-    @State private var showNewFolderAlert = false
-    @State private var newFolderName = ""
+    @State private var showFolderSheet = false
     @State private var moveNotice: String? = nil
 
     var filteredTracks: [Track] {
@@ -91,40 +89,37 @@ struct LibraryView: View {
                     .environmentObject(engine)
                     .environmentObject(engine.progress)
             }
-            .sheet(isPresented: $showMoveSheet) {
-                MoveFolderSheet(
-                    count: selectedIDs.count,
-                    folders: library.folders.filter { !$0.isEmpty }
-                ) { folder in
-                    let chosen = library.tracks.filter { selectedIDs.contains($0.id) }
-                    if let current = engine.current, chosen.contains(where: { $0.id == current.id }) {
+            .sheet(isPresented: $showFolderSheet) {
+                FolderSheet(
+                    folders: library.folders.filter { !$0.isEmpty },
+                    songCount: { library.songCount(in: $0) },
+                    currentFolder: selectedFolder ?? "",
+                    selectedCount: selectedIDs.count,
+                    onCreate: { library.createFolder(named: $0) },
+                    onChoose: { folder in
+                        selectedFolder = folder.isEmpty ? nil : folder
+                        showFolderSheet = false
+                    },
+                    onMove: { folder in
+                        let chosen = library.tracks.filter { selectedIDs.contains($0.id) }
+                        if let current = engine.current, chosen.contains(where: { $0.id == current.id }) {
+                            engine.stop()
+                        }
+                        let count = library.moveTracks(chosen, to: folder)
+                        selectedIDs.removeAll()
+                        selectMode = false
+                        selectedFolder = folder.isEmpty ? nil : folder
+                        moveNotice = "已把 \(count) 首歌移进「\(folder.isEmpty ? "根目录" : folder)」"
+                        return count
+                    },
+                    onRefresh: { library.refresh() },
+                    onDeleteAll: {
                         engine.stop()
-                    }
-                    let count = library.moveTracks(chosen, to: folder)
-                    showMoveSheet = false
-                    exitSelectMode()
-                    selectedFolder = folder
-                    moveNotice = "已把 \(count) 首歌移进「\(folder)」"
-                }
-            }
-            .alert("新建文件夹", isPresented: $showNewFolderAlert) {
-                TextField("文件夹名，比如 刘德华", text: $newFolderName)
-                Button("创建") {
-                    let name = library.createFolder(named: newFolderName)
-                    if !name.isEmpty { selectedFolder = name }
-                    newFolderName = ""
-                }
-                Button("取消", role: .cancel) { newFolderName = "" }
-            } message: {
-                Text("建好后文件夹条里会马上出现这个名字；再点「选择」勾歌，移进去。")
-            }
-            .alert("已移动", isPresented: Binding(
-                get: { moveNotice != nil },
-                set: { newValue in if !newValue { moveNotice = nil } }
-            )) {
-                Button("好", role: .cancel) { moveNotice = nil }
-            } message: {
-                Text(moveNotice ?? "")
+                        library.deleteAll()
+                        showFolderSheet = false
+                    },
+                    onClose: { showFolderSheet = false }
+                )
             }
             .alert("导入结果", isPresented: Binding(
                 get: { library.importMessage != nil },
@@ -133,6 +128,23 @@ struct LibraryView: View {
                 Button("好", role: .cancel) { library.importMessage = nil }
             } message: {
                 Text(library.importMessage ?? "")
+            }
+            .overlay(alignment: .top) {
+                if let notice = moveNotice {
+                    Text(notice)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(AppTheme.accent.opacity(0.9)))
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .onTapGesture { moveNotice = nil }
+                        .task(id: notice) {
+                            try? await Task.sleep(nanoseconds: 2_600_000_000)
+                            withAnimation(.easeOut(duration: 0.2)) { moveNotice = nil }
+                        }
+                }
             }
             .onOpenURL { url in
                 // 从桌面小组件点进来：接着上次的位置继续听
@@ -250,68 +262,56 @@ struct LibraryView: View {
     }
 
     private var toolRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                toolButton(icon: showFavoriteOnly ? "heart.fill" : "heart",
-                           title: "收藏",
-                           active: showFavoriteOnly,
-                           tint: .pink) {
-                    showFavoriteOnly.toggle()
-                    if showFavoriteOnly { showRecentOnly = false }
-                }
-
-                toolButton(icon: showRecentOnly ? "clock.fill" : "clock",
-                           title: "最近播放",
-                           active: showRecentOnly,
-                           tint: AppTheme.accent) {
-                    showRecentOnly.toggle()
-                    if showRecentOnly { showFavoriteOnly = false }
-                }
-
-                toolButton(icon: "plus", title: "导入") {
-                    showImporter = true
-                }
-
-                toolButton(icon: "arrow.clockwise", title: "刷新") {
-                    library.refresh()
-                }
-
-                toolButton(icon: "folder.badge.plus", title: "新建文件夹") {
-                    showNewFolderAlert = true
-                }
-
-                if !filteredTracks.isEmpty {
-                    toolButton(icon: selectMode ? "checkmark.circle.fill" : "checklist",
-                               title: selectMode ? "选择中" : "选择",
-                               active: selectMode) {
-                        if selectMode { exitSelectMode() } else { selectMode = true }
-                    }
-                }
-
-                if !library.tracks.isEmpty {
-                    toolButton(icon: "trash", title: "清空") {
-                        showDeleteAllConfirm = true
-                    }
-                }
+        HStack(spacing: 8) {
+            toolButton(icon: showFavoriteOnly ? "heart.fill" : "heart",
+                       title: "收藏",
+                       active: showFavoriteOnly,
+                       tint: .pink) {
+                showFavoriteOnly.toggle()
+                if showFavoriteOnly { showRecentOnly = false }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
+
+            toolButton(icon: showRecentOnly ? "clock.fill" : "clock",
+                       title: "最近",
+                       active: showRecentOnly,
+                       tint: AppTheme.accent) {
+                showRecentOnly.toggle()
+                if showRecentOnly { showFavoriteOnly = false }
+            }
+
+            toolButton(icon: "plus", title: "导入") {
+                showImporter = true
+            }
+
+            toolButton(icon: "folder", title: "文件夹") {
+                showFolderSheet = true
+            }
+
+            toolButton(icon: selectMode ? "checkmark.circle.fill" : "checklist",
+                       title: selectMode ? "选择中" : "选择",
+                       active: selectMode) {
+                if selectMode { exitSelectMode() } else { selectMode = true }
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     private func toolButton(icon: String,
                             title: String,
                             active: Bool = false,
                             tint: Color = AppTheme.accent,
-                            action: @escaping () -> Void) -> some View {        Button(action: action) {
-            HStack(spacing: 5) {
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
             .foregroundStyle(active ? Color.white : Color.white.opacity(0.6))
             .background(
                 Capsule().fill(
@@ -353,7 +353,7 @@ struct LibraryView: View {
             .buttonStyle(.plain)
 
             Button {
-                if !selectedIDs.isEmpty { showMoveSheet = true }
+                if !selectedIDs.isEmpty { showFolderSheet = true }
             } label: {
                 Text("移入文件夹")
                     .font(.system(size: 14, weight: .semibold))
@@ -462,7 +462,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.9（先建文件夹再移动）")
+                Text("糖敏飞 v3.0（文件夹管理页面）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -628,15 +628,22 @@ struct MiniPlayerBar: View {
     }
 }
 
-// MARK: - 移入文件夹
+// MARK: - 文件夹管理
 
-struct MoveFolderSheet: View {
-    let count: Int
+struct FolderSheet: View {
     let folders: [String]
-    let onPick: (String) -> Void
+    let songCount: (String) -> Int
+    let currentFolder: String
+    let selectedCount: Int
+    let onCreate: (String) -> String
+    let onChoose: (String) -> Void
+    let onMove: (String) -> Int
+    let onRefresh: () -> Void
+    let onDeleteAll: () -> Void
+    let onClose: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var newName = ""
+    @State private var hint = ""
 
     private var trimmedName: String {
         newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -646,50 +653,95 @@ struct MoveFolderSheet: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         TextField("新文件夹名，比如 刘德华", text: $newName)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
 
-                        Button("创建并移入") {
-                            guard !trimmedName.isEmpty else { return }
-                            onPick(trimmedName)
+                        Button("新建") {
+                            let created = onCreate(newName)
+                            if created.isEmpty {
+                                hint = "名字不能为空，换个名字再试"
+                            } else {
+                                newName = ""
+                                hint = "已创建「\(created)」，点文件夹名就能切过去"
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
                         .disabled(trimmedName.isEmpty)
                     }
                 } header: {
-                    Text("把 \(count) 首歌移到一个新文件夹")
+                    Text("新建文件夹")
                 } footer: {
-                    Text("移好之后，首页文件夹条里会多出这个名字，点它就是只听这个文件夹的歌。")
+                    Text(hint.isEmpty
+                         ? (selectedCount > 0
+                            ? "已勾选 \(selectedCount) 首，建好后点下面文件夹右侧的「移进来」。"
+                            : "建好后点文件夹名切换过去，再用顶部「选择」勾歌，回来这里移入。")
+                         : hint)
                 }
 
-                if !folders.isEmpty {
-                    Section("或者移到已有文件夹") {
-                        ForEach(folders, id: \.self) { folder in
-                            Button {
-                                onPick(folder)
-                            } label: {
-                                HStack {
-                                    Text((folder as NSString).lastPathComponent)
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                Section("文件夹（点名字切换）") {
+                    folderRow(title: "全部歌曲", folder: "", count: nil)
+
+                    if folders.isEmpty {
+                        Text("还没有文件夹，在上面输入名字新建一个")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    ForEach(folders, id: \.self) { folder in
+                        folderRow(title: (folder as NSString).lastPathComponent,
+                                  folder: folder,
+                                  count: songCount(folder))
                     }
                 }
+
+                Section {
+                    Button("重新扫描本地文件") { onRefresh() }
+                    Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
+                }
             }
-            .navigationTitle("移入文件夹")
+            .navigationTitle("文件夹")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("取消") { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { onClose() }
                 }
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func folderRow(title: String, folder: String, count: Int?) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                if let count {
+                    Text("\(count) 首歌")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if currentFolder == folder {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.tint)
+            }
+
+            if selectedCount > 0 {
+                Button("移进来 \(selectedCount) 首") {
+                    let moved = onMove(folder)
+                    hint = moved > 0 ? "已移入 \(moved) 首" : "没有可移动的歌"
+                }
+                .buttonStyle(.bordered)
+                .font(.system(size: 12, weight: .semibold))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { onChoose(folder) }
     }
 }
