@@ -14,6 +14,9 @@ struct LibraryView: View {
     @State private var showDeleteAllConfirm = false
     @State private var selectedFolder: String? = nil
     @State private var theme: PlayerTheme = ThemeStore.current
+    @State private var selectMode = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var showMoveSheet = false
 
     var filteredTracks: [Track] {
         var list = library.tracks
@@ -51,7 +54,9 @@ struct LibraryView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if engine.current != nil {
+                if selectMode {
+                    selectionBar
+                } else if engine.current != nil {
                     MiniPlayerBar(openPlayer: { showPlayer = true })
                 }
             }
@@ -82,6 +87,20 @@ struct LibraryView: View {
                 PlayerView()
                     .environmentObject(engine)
                     .environmentObject(engine.progress)
+            }
+            .sheet(isPresented: $showMoveSheet) {
+                MoveFolderSheet(
+                    count: selectedIDs.count,
+                    folders: library.folders.filter { !$0.isEmpty }
+                ) { folder in
+                    let chosen = library.tracks.filter { selectedIDs.contains($0.id) }
+                    if let current = engine.current, chosen.contains(where: { $0.id == current.id }) {
+                        engine.stop()
+                    }
+                    library.moveTracks(chosen, to: folder)
+                    showMoveSheet = false
+                    exitSelectMode()
+                }
             }
             .alert("导入结果", isPresented: Binding(
                 get: { library.importMessage != nil },
@@ -138,9 +157,15 @@ struct LibraryView: View {
                     TrackRow(
                         track: track,
                         isPlaying: engine.current == track && engine.isPlaying,
-                        isFavorite: library.isFavorite(track)
+                        isFavorite: library.isFavorite(track),
+                        selecting: selectMode,
+                        selected: selectedIDs.contains(track.id)
                     ) {
-                        engine.play(track, in: filteredTracks)
+                        if selectMode {
+                            toggleSelection(track)
+                        } else {
+                            engine.play(track, in: filteredTracks)
+                        }
                     }
                     .listRowBackground(Color(red: 0.10, green: 0.10, blue: 0.13))
                     .listRowSeparatorTint(Color.white.opacity(0.12))
@@ -227,6 +252,14 @@ struct LibraryView: View {
                     library.refresh()
                 }
 
+                if !filteredTracks.isEmpty {
+                    toolButton(icon: selectMode ? "checkmark.circle.fill" : "checklist",
+                               title: selectMode ? "选择中" : "选择",
+                               active: selectMode) {
+                        if selectMode { exitSelectMode() } else { selectMode = true }
+                    }
+                }
+
                 if !library.tracks.isEmpty {
                     toolButton(icon: "trash", title: "清空") {
                         showDeleteAllConfirm = true
@@ -242,8 +275,7 @@ struct LibraryView: View {
                             title: String,
                             active: Bool = false,
                             tint: Color = AppTheme.accent,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+                            action: @escaping () -> Void) -> some View {        Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
@@ -262,6 +294,70 @@ struct LibraryView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: 多选与移入文件夹
+
+    private var selectionBar: some View {
+        HStack(spacing: 12) {
+            Text(selectedIDs.isEmpty ? "点歌曲来勾选" : "已选 \(selectedIDs.count) 首")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white.opacity(0.7))
+
+            Spacer(minLength: 0)
+
+            Button {
+                selectedIDs = Set(filteredTracks.map { $0.id })
+            } label: {
+                Text("全选")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                if !selectedIDs.isEmpty { showMoveSheet = true }
+            } label: {
+                Text("移入文件夹")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(
+                        Capsule().fill(AppTheme.accent.opacity(selectedIDs.isEmpty ? 0.3 : 0.9))
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedIDs.isEmpty)
+
+            Button {
+                exitSelectMode()
+            } label: {
+                Text("取消")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(red: 0.07, green: 0.07, blue: 0.10))
+        .overlay(alignment: .top) {
+            Divider().opacity(0.4)
+        }
+    }
+
+    private func toggleSelection(_ track: Track) {
+        if selectedIDs.contains(track.id) {
+            selectedIDs.remove(track.id)
+        } else {
+            selectedIDs.insert(track.id)
+        }
+    }
+
+    private func exitSelectMode() {
+        selectMode = false
+        selectedIDs.removeAll()
     }
 
     // MARK: 文件夹分类
@@ -329,7 +425,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.7（菜单不抖）")
+                Text("糖敏飞 v2.8（独立文件夹·多选移动）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -365,11 +461,19 @@ struct TrackRow: View {
     let track: Track
     let isPlaying: Bool
     let isFavorite: Bool
+    var selecting: Bool = false
+    var selected: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 14) {
+                if selecting {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(selected ? AppTheme.accent : Color.white.opacity(0.3))
+                }
+
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(AppTheme.coverGradient)
@@ -484,5 +588,71 @@ struct MiniPlayerBar: View {
     private var progress: Double {
         guard engine.duration > 0 else { return 0 }
         return min(max(engine.progress.elapsed / engine.duration, 0), 1)
+    }
+}
+
+// MARK: - 移入文件夹
+
+struct MoveFolderSheet: View {
+    let count: Int
+    let folders: [String]
+    let onPick: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var newName = ""
+
+    private var trimmedName: String {
+        newName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        TextField("新文件夹名，比如 刘德华", text: $newName)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+
+                        Button("创建并移入") {
+                            guard !trimmedName.isEmpty else { return }
+                            onPick(trimmedName)
+                        }
+                        .disabled(trimmedName.isEmpty)
+                    }
+                } header: {
+                    Text("把 \(count) 首歌移到一个新文件夹")
+                } footer: {
+                    Text("移好之后，首页文件夹条里会多出这个名字，点它就是只听这个文件夹的歌。")
+                }
+
+                if !folders.isEmpty {
+                    Section("或者移到已有文件夹") {
+                        ForEach(folders, id: \.self) { folder in
+                            Button {
+                                onPick(folder)
+                            } label: {
+                                HStack {
+                                    Text((folder as NSString).lastPathComponent)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("移入文件夹")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
