@@ -126,7 +126,7 @@ struct LibraryView: View {
             )) {
                 Button("好", role: .cancel) { library.importMessage = nil }
             } message: {
-                Text(library.importMessage ?? "")
+                Text((library.importMessage ?? "") + (library.importDetail.map { "\n" + $0 } ?? ""))
             }
             .overlay(alignment: .top) {
                 if let notice = moveNotice {
@@ -483,7 +483,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.7（没后缀也能认）")
+                Text("糖敏飞 v3.8（多条路都能加进去）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -697,8 +697,16 @@ struct FolderSheet: View {
             } else if added > 0 {
                 hint = "已添加 \(added) 个文件到全部歌曲"
             } else {
-                hint = "没加进去：先在「文件」App 里把歌复制到「我的 iPhone／糖敏飞音乐播放器」，再点「重新扫描本地文件」"
+                hint = "没加进去，原因看下面的提示"
             }
+        }
+        .alert("加不进去的原因", isPresented: Binding(
+            get: { library.importDetail != nil },
+            set: { if !$0 { library.importDetail = nil } }
+        )) {
+            Button("好", role: .cancel) { library.importDetail = nil }
+        } message: {
+            Text(library.importDetail ?? "")
         }
     }
 
@@ -795,6 +803,9 @@ struct FolderSheet: View {
                     hint = "已重新扫描，共 \(library.tracks.count) 首"
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
+                Text("当前版本 v3.8")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
         }
 .listStyle(.insetGrouped)
