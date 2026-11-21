@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 
 @main
 struct LocalMusicPlayerApp: App {
@@ -13,7 +13,9 @@ struct LocalMusicPlayerApp: App {
                 .environmentObject(engine)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
-                    // 从「文件」App 分享/用“本地音乐”打开进来的文件
+                    // 从「文件」App 分享/用“本地音乐”打开进来的音频文件才导入；
+                    // 桌面小组件用的是 tangminfei:// 自定义链接，别当成文件去读
+                    guard url.isFileURL else { return }
                     library.importFiles([url])
                 }
                 .onChange(of: scenePhase) { newPhase in
