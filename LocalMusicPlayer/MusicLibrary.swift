@@ -364,9 +364,8 @@ final class MusicLibrary: ObservableObject {
                 fileManager.createFile(atPath: target.path, contents: nil)
                 if let dst = try? FileHandle(forWritingTo: target) {
                     var wrote = false
-                    while let chunk = try? src.read(upToCount: 1 << 20) {
-                        guard let data = chunk, !data.isEmpty else { break }
-                        try? dst.write(contentsOf: data)
+                    while let chunk = try? src.read(upToCount: 1 << 20), !chunk.isEmpty {
+                        try? dst.write(contentsOf: chunk)
                         wrote = true
                     }
                     try? dst.close()
