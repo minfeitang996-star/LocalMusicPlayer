@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 
 @main
 struct LocalMusicPlayerApp: App {
@@ -18,7 +18,10 @@ struct LocalMusicPlayerApp: App {
                 }
                 .onChange(of: scenePhase) { newPhase in
                     // 每次回到前台都重新扫一遍 Documents
-                    if newPhase == .active { library.refresh() }
+                    if newPhase == .active {
+                    library.refresh()
+                    engine.resumeIfInterrupted()
+                }
                 }
         }
     }
