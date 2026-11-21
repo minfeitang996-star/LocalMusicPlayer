@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import AVFoundation
 import Combine
 
@@ -121,6 +121,9 @@ final class MusicLibrary: ObservableObject {
             }
 
             let rel = relativePath(of: fileURL)
+            let diskFolder = relativeFolder(of: fileURL)
+            let assigned = assignments[rel] ?? ""
+            let groupName = assigned.isEmpty ? diskFolder : assigned
             let size = Int64(values.fileSize ?? 0)
             let cacheKey = "\(rel)|\(size)"
 
@@ -135,7 +138,8 @@ final class MusicLibrary: ObservableObject {
                 artist: artist,
                 duration: duration,
                 fileSize: size,
-                folder: relativeFolder(of: fileURL)
+                folder: diskFolder,
+                group: groupName
             ))
         }
 
@@ -566,6 +570,12 @@ final class MusicLibrary: ObservableObject {
 
         saveAssignments()
         rebuildFolders()
+
+        // 归属变了，内存里的歌也要立刻跟着变（否则列表和播放记忆还按旧文件夹算）
+        for index in self.tracks.indices {
+            let assigned = assignments[self.tracks[index].id] ?? ""
+            self.tracks[index].group = assigned.isEmpty ? self.tracks[index].folder : assigned
+        }
         return tracks.count
     }
 
@@ -578,6 +588,11 @@ final class MusicLibrary: ObservableObject {
         saveCustomFolders()
         saveAssignments()
         rebuildFolders()
+
+        for index in self.tracks.indices {
+            let assigned = assignments[self.tracks[index].id] ?? ""
+            self.tracks[index].group = assigned.isEmpty ? self.tracks[index].folder : assigned
+        }
     }
 
     private func sanitizeFolderName(_ name: String) -> String {
