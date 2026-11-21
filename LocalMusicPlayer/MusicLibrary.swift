@@ -2,13 +2,13 @@ import Foundation
 import AVFoundation
 import Combine
 
-/// 管理本地音乐：扫描 App 沙盒 Documents 目录、导入文件、收藏、删除
+/// 管理本地音乐：扫描 App 沙盒 Documents 目录、导入文件、收藏、删除、文件夹分组
 @MainActor
 final class MusicLibrary: ObservableObject {
 
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var favorites: Set<String> = []
-    /// 所有子文件夹（相对 App 文档目录，空字符串表示根目录）
+    /// 所有文件夹（用户自建 + 磁盘上真实的子目录，空字符串不包含在内）
     @Published private(set) var folders: [String] = []
     /// 导入结果提示（LibraryView 用它弹窗）
     @Published var importMessage: String?
@@ -22,6 +22,16 @@ final class MusicLibrary: ObservableObject {
 
     private let fileManager = FileManager.default
     private let favoritesKey = "favoriteTrackIDs"
+    private let customFoldersKey = "customFolderNames"
+    private let assignmentsKey = "trackFolderAssignments"
+    private let durationCacheKey = "trackDurationCache"
+
+    /// 用户新建的文件夹（只存名字，和文件系统解耦，所以一定建得成功、一定看得见）
+    private var customFolders: [String] = []
+    /// 歌曲归属：key 是 Track.id（相对路径），value 是文件夹名
+    private var assignments: [String: String] = [:]
+    /// 时长缓存，key 是 “相对路径|文件大小”，避免每次刷新都重新解析音频
+    private var durationCache: [String: Double] = [:]
 
     var documentsURL: URL {
         fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -30,6 +40,15 @@ final class MusicLibrary: ObservableObject {
     init() {
         if let saved = UserDefaults.standard.array(forKey: favoritesKey) as? [String] {
             favorites = Set(saved)
+        }
+        if let saved = UserDefaults.standard.array(forKey: customFoldersKey) as? [String] {
+            customFolders = saved
+        }
+        if let saved = UserDefaults.standard.dictionary(forKey: assignmentsKey) as? [String: String] {
+            assignments = saved
+        }
+        if let saved = UserDefaults.standard.dictionary(forKey: durationCacheKey) as? [String: Double] {
+            durationCache = saved
         }
         refresh()
     }
@@ -46,8 +65,11 @@ final class MusicLibrary: ObservableObject {
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
             tracks = []
+            rebuildFolders()
             return
         }
+
+        var newDurationCache = durationCache
 
         for case let url as URL in enumerator {
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
@@ -74,16 +96,26 @@ final class MusicLibrary: ObservableObject {
                 }
             }
 
-            // 时长拿不到就显示 0，不影响它出现在列表里
-            let duration = (try? AVAudioPlayer(contentsOf: url))?.duration ?? 0
+            let rel = relativePath(of: url)
+            let size = Int64(values.fileSize ?? 0)
+            let cacheKey = "\(rel)|\(size)"
+
+            let duration: Double
+            if let cached = newDurationCache[cacheKey] {
+                duration = cached
+            } else {
+                duration = (try? AVAudioPlayer(contentsOf: url))?.duration ?? 0
+                if duration > 0 { newDurationCache[cacheKey] = duration }
+            }
 
             found.append(Track(
                 url: url,
                 fileName: fileName,
+                relPath: rel,
                 title: title,
                 artist: artist,
                 duration: duration,
-                fileSize: Int64(values.fileSize ?? 0),
+                fileSize: size,
                 folder: relativeFolder(of: url)
             ))
         }
@@ -97,6 +129,11 @@ final class MusicLibrary: ObservableObject {
         }
         tracks = found
 
+        if newDurationCache.count > durationCache.count {
+            durationCache = newDurationCache
+            saveDurations()
+        }
+
         // 诊断：Documents 里到底有哪些文件（不超过 6 个名字）
         let allNames = (try? fileManager.contentsOfDirectory(atPath: documentsURL.path)) ?? []
         let visibleNames = allNames.filter { !$0.hasPrefix(".") }
@@ -106,10 +143,17 @@ final class MusicLibrary: ObservableObject {
         }
         diagnostics = diag
 
-        var folderSet = Set<String>()
-        for track in found where !track.folder.isEmpty { folderSet.insert(track.folder) }
+        rebuildFolders()
+    }
 
-        // 空文件夹也要出现在分类条里（先建文件夹、之后再往里移歌的场景）
+    /// 重新计算文件夹列表：用户自建的 + 磁盘上真实存在的子目录
+    private func rebuildFolders() {
+        var set = Set<String>(customFolders)
+
+        for track in tracks where !track.folder.isEmpty {
+            set.insert(track.folder)
+        }
+
         if let dirEnum = fileManager.enumerator(
             at: documentsURL,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -119,23 +163,41 @@ final class MusicLibrary: ObservableObject {
                 let isDir = (try? dirURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
                 if isDir {
                     let rel = relativeDir(dirURL)
-                    if !rel.isEmpty { folderSet.insert(rel) }
+                    if !rel.isEmpty { set.insert(rel) }
                 }
             }
         }
 
-        folders = folderSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        folders = set.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    /// 某个文件夹里有几首歌（folder 为空表示根目录）
+    /// 这首歌现在归属哪个文件夹（用户手动分组的优先，其次看文件实际所在目录）
+    func folderName(of track: Track) -> String {
+        if let assigned = assignments[track.id], !assigned.isEmpty {
+            return assigned
+        }
+        return track.folder
+    }
+
+    /// 某个文件夹里有几首歌（folder 为空表示“全部歌曲”之外的未分组歌）
     func songCount(in folder: String) -> Int {
         let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-        return tracks.filter { $0.folder == name }.count
+        return tracks.filter { folderName(of: $0) == name }.count
     }
 
     /// 取文件所在子目录（相对 App 文档目录，根目录返回空字符串）
     private func relativeFolder(of url: URL) -> String {
         relativeDir(url.deletingLastPathComponent())
+    }
+
+    /// 取文件相对 App 文档目录的完整路径
+    private func relativePath(of url: URL) -> String {
+        let file = url.path
+        let base = documentsURL.path
+        guard file.hasPrefix(base) else { return url.lastPathComponent }
+        var rel = String(file.dropFirst(base.count))
+        while rel.hasPrefix("/") { rel.removeFirst() }
+        return rel
     }
 
     /// 取某个目录相对 App 文档目录的路径（根目录返回空字符串）
@@ -246,59 +308,69 @@ final class MusicLibrary: ObservableObject {
     func delete(_ track: Track) {
         try? fileManager.removeItem(at: track.url)
         favorites.remove(track.id)
+        assignments.removeValue(forKey: track.id)
         saveFavorites()
+        saveAssignments()
         refresh()
     }
 
-    /// 把选中的歌移动到一个（新的或已有的）文件夹里，返回成功处理的数目
-    @discardableResult
-    func moveTracks(_ tracks: [Track], to folder: String) -> Int {
-        let name = sanitizeFolderName(folder)
-        let targetDir = name.isEmpty ? documentsURL : documentsURL.appendingPathComponent(name, isDirectory: true)
-        try? fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+    // MARK: - 文件夹（元数据分组，不依赖移动文件，绝不会失败）
 
-        var moved = 0
-        for track in tracks {
-            if track.url.deletingLastPathComponent().standardizedFileURL == targetDir.standardizedFileURL {
-                moved += 1
-                continue
-            }
-
-            var dest = targetDir.appendingPathComponent(track.url.lastPathComponent)
-            var index = 2
-            while fileManager.fileExists(atPath: dest.path) {
-                let base = (track.url.lastPathComponent as NSString).deletingPathExtension
-                let ext = track.url.pathExtension
-                let extra = " (\(index))"
-                dest = targetDir.appendingPathComponent(ext.isEmpty ? base + extra : "\(base)\(extra).\(ext)")
-                index += 1
-            }
-
-            do {
-                try fileManager.moveItem(at: track.url, to: dest)
-                moved += 1
-            } catch {
-                // 个别文件直接 move 失败时，退回“复制 + 删原文件”
-                if (try? fileManager.copyItem(at: track.url, to: dest)) != nil {
-                    try? fileManager.removeItem(at: track.url)
-                    moved += 1
-                }
-            }
-        }
-
-        refresh()
-        return moved
-    }
-
-    /// 新建一个文件夹（可以是空的），返回实际使用的目录名
+    /// 新建文件夹，返回实际使用的名字（空字符串表示名字不合法）
     @discardableResult
     func createFolder(named name: String) -> String {
         let clean = sanitizeFolderName(name)
-        guard !clean.isEmpty, clean != "." , clean != ".." else { return "" }
+        guard !clean.isEmpty, clean != ".", clean != ".." else { return "" }
+
+        if !customFolders.contains(clean) {
+            customFolders.append(clean)
+            customFolders.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+            saveCustomFolders()
+        }
+
+        // 顺手在磁盘上建一个同名空目录，这样「文件」App 里也能看到这层目录
         let dir = documentsURL.appendingPathComponent(clean, isDirectory: true)
         try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        refresh()
+
+        // 立即更新界面，不重新扫描（快，马上就能看到）
+        rebuildFolders()
         return clean
+    }
+
+    /// 把选中的歌归到一个文件夹，返回处理的数量。folder 为空表示移回未分组
+    @discardableResult
+    func moveTracks(_ tracks: [Track], to folder: String) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+        let name = sanitizeFolderName(folder)
+
+        for track in tracks {
+            if name.isEmpty {
+                assignments.removeValue(forKey: track.id)
+            } else {
+                assignments[track.id] = name
+            }
+        }
+
+        if !name.isEmpty, !customFolders.contains(name) {
+            customFolders.append(name)
+            customFolders.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+            saveCustomFolders()
+        }
+
+        saveAssignments()
+        rebuildFolders()
+        return tracks.count
+    }
+
+    /// 删除一个文件夹（只是去掉分组，歌本身还留在库里）
+    func removeFolder(named name: String) {
+        customFolders.removeAll { $0 == name }
+        for (key, value) in assignments where value == name {
+            assignments.removeValue(forKey: key)
+        }
+        saveCustomFolders()
+        saveAssignments()
+        rebuildFolders()
     }
 
     private func sanitizeFolderName(_ name: String) -> String {
@@ -313,8 +385,24 @@ final class MusicLibrary: ObservableObject {
             try? fileManager.removeItem(at: track.url)
         }
         favorites.removeAll()
+        assignments.removeAll()
         saveFavorites()
+        saveAssignments()
         refresh()
+    }
+
+    // MARK: - 持久化
+
+    private func saveCustomFolders() {
+        UserDefaults.standard.set(customFolders, forKey: customFoldersKey)
+    }
+
+    private func saveAssignments() {
+        UserDefaults.standard.set(assignments, forKey: assignmentsKey)
+    }
+
+    private func saveDurations() {
+        UserDefaults.standard.set(durationCache, forKey: durationCacheKey)
     }
 
     // MARK: - 收藏
