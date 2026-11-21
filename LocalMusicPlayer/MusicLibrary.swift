@@ -223,6 +223,30 @@ final class MusicLibrary: ObservableObject {
         refresh()
     }
 
+    /// 把选中的歌移动到一个（新的或已有的）文件夹里，folder 为空表示根目录
+    func moveTracks(_ tracks: [Track], to folder: String) {
+        let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let targetDir = name.isEmpty ? documentsURL : documentsURL.appendingPathComponent(name, isDirectory: true)
+        try? fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        for track in tracks {
+            if track.url.deletingLastPathComponent().standardizedFileURL == targetDir.standardizedFileURL { continue }
+            var dest = targetDir.appendingPathComponent(track.url.lastPathComponent)
+            var index = 2
+            while fileManager.fileExists(atPath: dest.path) {
+                let base = (track.url.lastPathComponent as NSString).deletingPathExtension
+                let ext = track.url.pathExtension
+                let extra = " (\(index))"
+                dest = targetDir.appendingPathComponent(ext.isEmpty ? base + extra : "\(base)\(extra).\(ext)")
+                index += 1
+            }
+            try? fileManager.moveItem(at: track.url, to: dest)
+        }
+        refresh()
+    }
+
     func deleteAll() {
         for track in tracks {
             try? fileManager.removeItem(at: track.url)
