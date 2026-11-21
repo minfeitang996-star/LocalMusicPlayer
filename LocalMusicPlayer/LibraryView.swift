@@ -91,6 +91,15 @@ struct LibraryView: View {
             } message: {
                 Text(library.importMessage ?? "")
             }
+            .onOpenURL { url in
+                // 从桌面小组件点进来：接着上次的位置继续听
+                guard url.scheme == "tangminfei" else { return }
+                if engine.current == nil {
+                    engine.restore(from: library.tracks)
+                } else if !engine.isPlaying {
+                    engine.togglePlayPause()
+                }
+            }
             .onAppear {
                 // 接着上次的歌曲和进度继续播
                 engine.restore(from: library.tracks)
@@ -320,7 +329,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.4（主题·旋转·顺滑）")
+                Text("糖敏飞 v2.5（含桌面小组件）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
