@@ -79,7 +79,7 @@ struct LibraryView: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    library.importFiles(urls)
+                    library.importFiles(urls, into: selectedFolder ?? "")
                 case .failure(let error):
                     print("选择文件失败: \(error.localizedDescription)")
                 }
@@ -178,12 +178,27 @@ struct LibraryView: View {
         if library.tracks.isEmpty {
             emptyState
         } else if filteredTracks.isEmpty {
-            VStack(spacing: 12) {
+            VStack(spacing: 14) {
                 Image(systemName: showRecentOnly ? "clock" : (showFavoriteOnly ? "heart.slash" : "magnifyingglass"))
                     .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.white.opacity(0.5))
                 Text(emptyListText)
                     .foregroundStyle(.white.opacity(0.65))
+
+                if let folder = selectedFolder, !showRecentOnly, !showFavoriteOnly {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label("往「\(folderName(folder))」里添加歌曲", systemImage: "plus")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(AppTheme.accent.opacity(0.85)))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -461,7 +476,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.4（任何后缀都能识别）")
+                Text("糖敏飞 v3.5（每个文件夹单独加歌）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -641,6 +656,8 @@ struct FolderSheet: View {
 
     @State private var newName = ""
     @State private var hint = ""
+    @State private var addTarget: String? = nil
+    @State private var showImporter = false
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -659,6 +676,18 @@ struct FolderSheet: View {
             }
         }
         .presentationDetents([.large])
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            let folder = addTarget ?? ""
+            library.importFiles(urls, into: folder, notify: false)
+            hint = folder.isEmpty
+                ? "已添加 \(urls.count) 个文件到全部歌曲"
+                : "已添加 \(urls.count) 个文件到「\((folder as NSString).lastPathComponent)」"
+        }
     }
 
     // 新建区放在列表外面，点「新建」绝不会被列表吞掉
@@ -789,6 +818,20 @@ struct FolderSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+            } else {
+                // 每个文件夹都能独立添加自己的歌
+                Button {
+                    addTarget = folder
+                    showImporter = true
+                } label: {
+                    Label("添加", systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
             }
         }
         .padding(.vertical, 2)
