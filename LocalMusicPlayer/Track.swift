@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 /// 一首本地歌曲
 struct Track: Identifiable, Hashable {
     let url: URL
@@ -11,6 +11,8 @@ struct Track: Identifiable, Hashable {
     var fileSize: Int64
     /// 文件实际所在子文件夹（相对 App 文档目录，根目录为空字符串）
     var folder: String = ""
+    /// 归属的文件夹（用户手动分组优先，其次看文件实际目录；根目录为空字符串）
+    var group: String = ""
 
     /// 唯一标识：用相对路径，避免不同文件夹里同名文件互相顶掉
     var id: String { relPath.isEmpty ? fileName : relPath }
