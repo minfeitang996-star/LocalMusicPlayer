@@ -13,6 +13,7 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var showDeleteAllConfirm = false
     @State private var selectedFolder: String? = nil
+    @State private var theme: PlayerTheme = ThemeStore.current
 
     var filteredTracks: [Track] {
         var list = library.tracks
@@ -39,7 +40,7 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                AppTheme.background.ignoresSafeArea()
+                theme.background.ignoresSafeArea()
                 VStack(spacing: 0) {
                     searchBar
                     toolRow
@@ -80,6 +81,7 @@ struct LibraryView: View {
             .sheet(isPresented: $showPlayer) {
                 PlayerView()
                     .environmentObject(engine)
+                    .environmentObject(engine.progress)
             }
             .alert("导入结果", isPresented: Binding(
                 get: { library.importMessage != nil },
@@ -92,6 +94,9 @@ struct LibraryView: View {
             .onAppear {
                 // 接着上次的歌曲和进度继续播
                 engine.restore(from: library.tracks)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .playerThemeChanged)) { _ in
+                theme = ThemeStore.current
             }
             .onChange(of: scenePhase) { newPhase in
                 if newPhase == .background || newPhase == .inactive {
@@ -128,7 +133,7 @@ struct LibraryView: View {
                     ) {
                         engine.play(track, in: filteredTracks)
                     }
-                    .listRowBackground(Color.white.opacity(0.04))
+                    .listRowBackground(Color(red: 0.10, green: 0.10, blue: 0.13))
                     .listRowSeparatorTint(Color.white.opacity(0.12))
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
@@ -315,7 +320,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.3（不抖动版）")
+                Text("糖敏飞 v2.4（主题·旋转·顺滑）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -405,6 +410,7 @@ struct TrackRow: View {
 struct MiniPlayerBar: View {
     @EnvironmentObject private var engine: AudioEngine
     let openPlayer: () -> Void
+    @State private var tick: Double = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -456,15 +462,18 @@ struct MiniPlayerBar: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .background(.ultraThinMaterial)
+        .background(Color(red: 0.07, green: 0.07, blue: 0.10))
         .overlay(alignment: .top) {
             Divider().opacity(0.4)
         }
         .onTapGesture(perform: openPlayer)
+        .onReceive(engine.progress.$elapsed) { value in
+            tick = value
+        }
     }
 
     private var progress: Double {
         guard engine.duration > 0 else { return 0 }
-        return min(max(engine.elapsed / engine.duration, 0), 1)
+        return min(max(engine.progress.elapsed / engine.duration, 0), 1)
     }
 }
