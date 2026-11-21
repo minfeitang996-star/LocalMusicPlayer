@@ -293,7 +293,7 @@ struct LibraryView: View {
                 if showRecentOnly { showFavoriteOnly = false }
             }
 
-            toolButton(icon: "plus", title: "导入") {
+            toolButton(icon: "plus", title: selectedFolder == nil ? "导入" : "加到此处") {
                 showImporter = true
             }
 
@@ -476,7 +476,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.5（每个文件夹单独加歌）")
+                Text("糖敏飞 v3.6（导入修好了）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -683,10 +683,15 @@ struct FolderSheet: View {
         ) { result in
             guard case .success(let urls) = result else { return }
             let folder = addTarget ?? ""
-            library.importFiles(urls, into: folder, notify: false)
-            hint = folder.isEmpty
-                ? "已添加 \(urls.count) 个文件到全部歌曲"
-                : "已添加 \(urls.count) 个文件到「\((folder as NSString).lastPathComponent)」"
+            let added = library.importFiles(urls, into: folder, notify: false)
+            if added > 0, !folder.isEmpty {
+                // 加成功就直接切到这个文件夹，马上能看到
+                onChoose(folder)
+            } else if added > 0 {
+                hint = "已添加 \(added) 个文件到全部歌曲"
+            } else {
+                hint = "没加进去：先在「文件」App 里把歌复制到「我的 iPhone／糖敏飞音乐播放器」，再点「重新扫描本地文件」"
+            }
         }
     }
 
