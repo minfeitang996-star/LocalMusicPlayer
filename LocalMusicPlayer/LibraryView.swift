@@ -461,7 +461,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.2（文件夹真能建也能放歌）")
+                Text("糖敏飞 v3.3（支持 m3u8 音频）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
