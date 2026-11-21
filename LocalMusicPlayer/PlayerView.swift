@@ -328,6 +328,17 @@ struct PlayerView: View {
             .shadow(color: Color(red: 0.32, green: 0.26, blue: 0.88).opacity(0.55),
                     radius: 30, x: 0, y: 18)
             .shadow(color: Color.black.opacity(0.55), radius: 14, x: 0, y: 6)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onEnded { value in
+                        if value.translation.width < -50 {
+                            engine.next()
+                        } else if value.translation.width > 50 {
+                            engine.previous()
+                        }
+                    }
+            )
         }
     }
 
@@ -353,6 +364,11 @@ struct PlayerView: View {
             HStack {
                 Text(timeText(dragValue ?? engine.elapsed))
                 Spacer()
+                if let a = engine.abStart {
+                    Text(abLabel(a: a, b: engine.abEnd))
+                        .foregroundStyle(AppTheme.accent.opacity(0.95))
+                }
+                Spacer()
                 Text("-" + timeText(max(0, engine.duration - (dragValue ?? engine.elapsed))))
             }
             .font(.system(size: 12, weight: .medium))
@@ -361,12 +377,20 @@ struct PlayerView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 42) {
+        HStack(spacing: 18) {
+            Button {
+                engine.skip(by: -15)
+            } label: {
+                Image(systemName: "gobackward.15")
+                    .font(.system(size: 22))
+            }
+            .tint(.white)
+
             Button {
                 engine.previous()
             } label: {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: 26))
+                    .font(.system(size: 24))
             }
             .tint(.white)
 
@@ -374,8 +398,8 @@ struct PlayerView: View {
                 engine.togglePlayPause()
             } label: {
                 Image(systemName: engine.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 32))
-                    .frame(width: 74, height: 74)
+                    .font(.system(size: 30))
+                    .frame(width: 70, height: 70)
                     .background(Color.white.opacity(0.12), in: Circle())
             }
             .tint(.white)
@@ -384,7 +408,15 @@ struct PlayerView: View {
                 engine.next()
             } label: {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 26))
+                    .font(.system(size: 24))
+            }
+            .tint(.white)
+
+            Button {
+                engine.skip(by: 15)
+            } label: {
+                Image(systemName: "goforward.15")
+                    .font(.system(size: 22))
             }
             .tint(.white)
         }
@@ -392,7 +424,7 @@ struct PlayerView: View {
     }
 
     private var extraControls: some View {
-        HStack(spacing: 26) {
+        HStack(spacing: 20) {
             Button {
                 engine.shuffle.toggle()
             } label: {
@@ -435,6 +467,30 @@ struct PlayerView: View {
                 .frame(minWidth: 44)
             }
 
+            // A-B 段落循环
+            Menu {
+                Button(engine.abStart == nil ? "设置 A 点（当前位置）" : "重设 A 点") {
+                    engine.markA()
+                }
+                Button("设置 B 点（当前位置）") {
+                    engine.markB()
+                }
+                .disabled(engine.abStart == nil)
+                if engine.abStart != nil || engine.abEnd != nil {
+                    Button("清除 A-B", role: .destructive) {
+                        engine.clearAB()
+                    }
+                }
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: engine.isABLoop ? "repeat.circle.fill" : "repeat.circle")
+                        .font(.system(size: 18))
+                    Text("A-B")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(engine.isABLoop ? AppTheme.accent : .white.opacity(0.5))
+            }
+
             // 均衡器
             Button {
                 showEQ = true
@@ -468,6 +524,11 @@ struct PlayerView: View {
         case .all: return "列表循环"
         case .one: return "单曲循环"
         }
+    }
+
+    private func abLabel(a: Double, b: Double?) -> String {
+        if let b = b { return "A-B \(timeText(a)) → \(timeText(b))" }
+        return "A 点 \(timeText(a)) · 请设 B 点"
     }
 
     private func timeText(_ seconds: Double) -> String {
