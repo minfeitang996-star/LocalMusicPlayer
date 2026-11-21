@@ -59,6 +59,7 @@ final class AudioEngine: NSObject, ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var lastSaveSecond = -1
     private var graphAttached = false
+    private var wasPlayingBeforeInterruption = false
 
     // MARK: 生命周期
 
@@ -579,6 +580,43 @@ final class AudioEngine: NSObject, ObservableObject {
         }
     }
 
+    /// 回到前台时补一次恢复（防止系统没送到中断结束通知）
+    func resumeIfInterrupted() {
+        guard wasPlayingBeforeInterruption, !isPlaying, current != nil else { return }
+        wasPlayingBeforeInterruption = false
+        Task { await resumeAfterInterruption(attempt: 0) }
+    }
+
+    /// 中断结束后自动恢复播放；系统还没释放音频时会重试，必要时重建整条播放链路
+    private func resumeAfterInterruption(attempt: Int) async {
+        guard current != nil, !isPlaying else { return }
+
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            if !engine.isRunning {
+                try engine.start()
+            }
+            playerNode.play()
+            isPlaying = true
+            startDisplayTimer()
+            updateNowPlaying()
+        } catch {
+            print("恢复播放失败第 \(attempt) 次: \(error.localizedDescription)")
+
+            if attempt < 5 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await resumeAfterInterruption(attempt: attempt + 1)
+            } else if let track = current {
+                // 兜底：彻底重建播放链路，从原进度继续
+                let position = elapsed
+                load(track)
+                if position > 0.5 {
+                    seek(to: position)
+                }
+            }
+        }
+    }
+
     private func observeInterruptions() {
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -589,8 +627,23 @@ final class AudioEngine: NSObject, ObservableObject {
             guard let info = note.userInfo,
                   let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+
             Task { @MainActor in
-                if type == .began { self?.pause() }
+                guard let self else { return }
+                switch type {
+                case .began:
+                    // 来电、微信语音、其他 App 抢占音频：先停，并记住本来在播
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    if self.isPlaying { self.pause() }
+                case .ended:
+                    // 电话挂断 / 语音说完：自动接着播
+                    guard self.wasPlayingBeforeInterruption else { return }
+                    self.wasPlayingBeforeInterruption = false
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    await self.resumeAfterInterruption(attempt: 0)
+                @unknown default:
+                    break
+                }
             }
         })
 
