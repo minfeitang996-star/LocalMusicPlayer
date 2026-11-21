@@ -127,6 +127,12 @@ final class MusicLibrary: ObservableObject {
         folders = folderSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
+    /// 某个文件夹里有几首歌（folder 为空表示根目录）
+    func songCount(in folder: String) -> Int {
+        let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tracks.filter { $0.folder == name }.count
+    }
+
     /// 取文件所在子目录（相对 App 文档目录，根目录返回空字符串）
     private func relativeFolder(of url: URL) -> String {
         relativeDir(url.deletingLastPathComponent())
