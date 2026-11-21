@@ -394,6 +394,125 @@ final class AudioEngine: NSObject, ObservableObject {
     private static let lastTitleKey = "lastTrackTitle"
     private static let lastPositionKey = "lastTrackPosition"
 
+    // MARK: - 每个文件夹独立记忆（停在哪首 + 听到第几秒）
+
+    private static let scopeStatesKey = "folderPlaybackStates"
+
+    /// 一首歌属于哪个文件夹的记忆键（根目录统一成 __root__）
+    private func scopeKey(for track: Track) -> String {
+        let group = track.group.trimmingCharacters(in: .whitespacesAndNewlines)
+        return group.isEmpty ? "__root__" : group
+    }
+
+    private func scopeKey(forFolder folder: String) -> String {
+        let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "__root__" : name
+    }
+
+    /// 记住：这个文件夹现在停在哪首歌、听到第几秒
+    private func saveScopeState() {
+        guard let current else { return }
+        var dict = UserDefaults.standard.dictionary(forKey: Self.scopeStatesKey) ?? [:]
+        let entry: [String: Any] = [
+            "id": current.id,
+            "title": current.title,
+            "position": elapsed,
+            "updated": Date().timeIntervalSince1970
+        ]
+        dict[scopeKey(for: current)] = entry
+        UserDefaults.standard.set(dict, forKey: Self.scopeStatesKey)
+    }
+
+    /// 这个文件夹上次听到哪首、第几秒（没有就返回 nil）
+    func folderMemory(folder: String) -> (title: String, position: Double)? {
+        let key = scopeKey(forFolder: folder)
+        guard let dict = UserDefaults.standard.dictionary(forKey: Self.scopeStatesKey),
+              let entry = dict[key] as? [String: Any],
+              let title = entry["title"] as? String, !title.isEmpty else { return nil }
+        let position = (entry["position"] as? NSNumber)?.doubleValue ?? 0
+        return (title, max(0, position))
+    }
+
+    static func timeText(_ seconds: Double) -> String {
+        let total = Int(max(0, seconds).rounded())
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    /// 切到某个文件夹：把这个文件夹上次停下的那首歌装进播放器、停在记忆的秒数上（不自动出声）
+    func restoreScope(folder: String, from tracks: [Track]) {
+        let key = scopeKey(forFolder: folder)
+        let candidates = tracks.filter { scopeKey(for: $0) == key }
+        guard !candidates.isEmpty else { return }
+
+        // 该文件夹必须有记忆，否则不打断现在正在听的
+        guard let dict = UserDefaults.standard.dictionary(forKey: Self.scopeStatesKey),
+              let entry = dict[key] as? [String: Any],
+              let savedID = entry["id"] as? String,
+              let position = (entry["position"] as? NSNumber)?.doubleValue else { return }
+
+        // 本来就在听这个文件夹的歌，别动
+        if let playing = current, scopeKey(for: playing) == key, isPlaying { return }
+
+        let saved = candidates.first(where: { $0.id == savedID })
+        if isPlaying { pause() }
+        prepare(saved ?? candidates[0], in: candidates, position: saved == nil ? 0 : position)
+    }
+
+    /// 点「继续收听」：直接从这个文件夹记忆的那首歌、那一秒开始播
+    func jumpToMemory(folder: String, from tracks: [Track]) {
+        let key = scopeKey(forFolder: folder)
+        let candidates = tracks.filter { scopeKey(for: $0) == key }
+        guard !candidates.isEmpty else { return }
+        guard let dict = UserDefaults.standard.dictionary(forKey: Self.scopeStatesKey),
+              let entry = dict[key] as? [String: Any],
+              let savedID = entry["id"] as? String,
+              let position = (entry["position"] as? NSNumber)?.doubleValue,
+              let track = candidates.first(where: { $0.id == savedID }) else { return }
+
+        if isPlaying { pause() }
+        prepare(track, in: candidates, position: position)
+        resume()
+    }
+
+    /// 装载一首歌但不播放（停在指定秒数），用于切换文件夹时恢复记忆
+    private func prepare(_ track: Track, in list: [Track], position: Double?) {
+        queue = list.isEmpty ? [track] : list
+        index = queue.firstIndex(of: track) ?? 0
+
+        do {
+            attachGraphIfNeeded()
+            let file = try AVAudioFile(forReading: track.url)
+            audioFile = file
+            sampleRate = file.processingFormat.sampleRate
+            totalFrames = file.length
+            duration = Double(totalFrames) / sampleRate
+
+            current = track
+            elapsed = 0
+
+            try connectGraph(format: file.processingFormat)
+            pitchNode.rate = rate
+            scheduleFrom(0)
+            isPlaying = false
+            stopDisplayTimer()
+
+            loadArtwork(track.url)
+            updateNowPlaying()
+
+            let target = position ?? savedPosition(for: track) ?? 0
+            if target > 1, target < duration - 1 {
+                seek(to: target)
+            }
+            saveScopeState()
+        } catch {
+            print("装载失败 \(track.fileName): \(error.localizedDescription)")
+        }
+    }
+
+
     private var documentsPath: String {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
     }
@@ -421,6 +540,7 @@ final class AudioEngine: NSObject, ObservableObject {
         UserDefaults.standard.set(rel, forKey: Self.lastPathKey)
         UserDefaults.standard.set(current.title, forKey: Self.lastTitleKey)
         UserDefaults.standard.set(elapsed, forKey: Self.lastPositionKey)
+        saveScopeState()
     }
 
     func restore(from tracks: [Track]) {
@@ -482,6 +602,7 @@ final class AudioEngine: NSObject, ObservableObject {
                 seek(to: saved)
             }
             addRecent(track)
+            saveScopeState()
         } catch {
             print("播放失败 \(track.fileName): \(error.localizedDescription)")
             current = track
