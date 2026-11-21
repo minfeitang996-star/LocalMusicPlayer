@@ -79,24 +79,21 @@ final class MusicLibrary: ObservableObject {
             var fileName = url.lastPathComponent
             var ext = url.pathExtension.lowercased()
 
-            // 抖音/西瓜下载下来的 .m3u8 经常其实是 m4a/mp3：按文件头纠正后缀，才能正常播放
-            if ext == "m3u8" || ext == "ts" {
-                if let real = detectAudioExtension(fileURL), real != ext {
-                    let fixed = fileURL.deletingPathExtension().appendingPathExtension(real)
-                    if !fileManager.fileExists(atPath: fixed.path),
-                       (try? fileManager.moveItem(at: fileURL, to: fixed)) != nil {
-                        fileURL = fixed
-                        fileName = fixed.lastPathComponent
-                        ext = real
-                    }
-                } else {
-                    // 真的是 HLS 播放列表文本，不是能直接播的音频，先跳过
-                    continue
+            // 一律先读文件头：抖音/西瓜的 .m3u8 其实是 m4a，很多下载文件后缀也写错
+            let realFormat = detectAudioExtension(fileURL)
+
+            // 后缀是 m3u8/ts 但文件头不是音频，说明是真正的播放列表文本，跳过
+            if (ext == "m3u8" || ext == "ts"), realFormat == nil { continue }
+
+            if let real = realFormat, real != ext, ext != "mp4",
+               ext.isEmpty || !Self.supportedExtensions.contains(ext) || ext == "m3u8" || ext == "ts" {
+                if let fixed = normalizeExtension(fileURL, real: real) {
+                    fileURL = fixed
+                    fileName = fixed.lastPathComponent
+                    ext = real
                 }
             }
 
-            // 跳过明显的非音频文件：有扩展名但不在列表里
-            if !ext.isEmpty, !Self.supportedExtensions.contains(ext) { continue }
             // 跳过系统/隐藏辅助文件
             if fileName.hasPrefix("_") || fileName.hasPrefix(".") { continue }
 
@@ -125,6 +122,9 @@ final class MusicLibrary: ObservableObject {
                 duration = (try? AVAudioPlayer(contentsOf: fileURL))?.duration ?? 0
                 if duration > 0 { newDurationCache[cacheKey] = duration }
             }
+
+            // 后缀不认识的文件，只有系统真的能解析成音频才收进列表
+            if ext.isEmpty || !Self.supportedExtensions.contains(ext), duration <= 0 { continue }
 
             found.append(Track(
                 url: fileURL,
@@ -203,6 +203,25 @@ final class MusicLibrary: ObservableObject {
         return tracks.filter { folderName(of: $0) == name }.count
     }
 
+    /// 把后缀写错的文件改成真实音频后缀；改不动就复制一份带正确后缀的副本。返回可播放的 URL
+    private func normalizeExtension(_ url: URL, real: String) -> URL? {
+        let fixed = url.deletingPathExtension().appendingPathExtension(real)
+        if !fileManager.fileExists(atPath: fixed.path) {
+            if (try? fileManager.moveItem(at: url, to: fixed)) != nil { return fixed }
+        }
+
+        let dir = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent
+        var alt = fixed
+        var index = 2
+        while fileManager.fileExists(atPath: alt.path), index < 60 {
+            alt = dir.appendingPathComponent("\(base) (\(index)).\(real)")
+            index += 1
+        }
+        if (try? fileManager.copyItem(at: url, to: alt)) != nil { return alt }
+        return nil
+    }
+
     /// 取文件所在子目录（相对 App 文档目录，根目录返回空字符串）
     private func relativeFolder(of url: URL) -> String {
         relativeDir(url.deletingLastPathComponent())
@@ -249,6 +268,7 @@ final class MusicLibrary: ObservableObject {
     func importFiles(_ urls: [URL]) {
         var ok = 0
         var failed = 0
+        var firstFailedName: String? = nil
 
         for url in urls {
             let didAccess = url.startAccessingSecurityScopedResource()
@@ -282,6 +302,7 @@ final class MusicLibrary: ObservableObject {
                 ok += 1
             } catch {
                 failed += 1
+                if firstFailedName == nil { firstFailedName = url.lastPathComponent }
                 print("导入失败 \(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
@@ -293,7 +314,7 @@ final class MusicLibrary: ObservableObject {
         } else if ok > 0 && failed > 0 {
             importMessage = "成功 \(ok) 首，失败 \(failed) 首（文件可能被系统加密或读取受限）"
         } else if failed > 0 {
-            importMessage = "导入失败：\(failed) 个文件读取不了，试着先把它们存到「文件」App 再导入"
+            importMessage = "导入失败：\(firstFailedName ?? "文件") 读取不了，试着先把它们存到「文件」App 再导入"
         } else {
             importMessage = "没有选中文件"
         }
