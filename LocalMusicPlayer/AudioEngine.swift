@@ -10,13 +10,26 @@ enum RepeatMode: Int {
     case one      // 单曲循环
 }
 
+/// 播放进度单独一个对象：列表页不订阅它，滚列表就不会被进度刷新打断
+@MainActor
+final class PlaybackProgress: ObservableObject {
+    @Published var elapsed: Double = 0
+}
+
 /// 播放核心：AVAudioEngine（支持均衡器 + 变速）、进度、切歌、后台与锁屏、定时、记忆播放
 @MainActor
 final class AudioEngine: NSObject, ObservableObject {
 
     @Published private(set) var current: Track?
     @Published private(set) var isPlaying = false
-    @Published private(set) var elapsed: Double = 0
+    let progress = PlaybackProgress()
+
+    /// 当前播放位置（由 progress 发布，避免整个列表跟着每秒重算）
+    var elapsed: Double {
+        get { progress.elapsed }
+        set { progress.elapsed = newValue }
+    }
+
     @Published private(set) var duration: Double = 0
 
     @Published var repeatMode: RepeatMode = .all
