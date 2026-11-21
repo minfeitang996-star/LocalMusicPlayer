@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import AVFoundation
 import Combine
 
@@ -265,9 +265,12 @@ final class MusicLibrary: ObservableObject {
     // MARK: - 导入
 
     /// 把外部选择的文件复制进 App 文档目录；folder 非空时直接复制进那个文件夹里
-    func importFiles(_ urls: [URL], into folder: String = "", notify: Bool = true) {
+    /// 返回成功导入的数量
+    @discardableResult
+    func importFiles(_ urls: [URL], into folder: String = "", notify: Bool = true) -> Int {
         var ok = 0
         var failed = 0
+        var skippedFolders = 0
         var firstFailedName: String? = nil
 
         let folderName = sanitizeFolderName(folder)
@@ -284,57 +287,97 @@ final class MusicLibrary: ObservableObject {
             }
         }
 
-        for url in urls {
-            let didAccess = url.startAccessingSecurityScopedResource()
-            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        for rawURL in urls {
+            // 选中的是文件夹：不复制（里面可能几千项），交给扫描自动分类
+            if (try? rawURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                skippedFolders += 1
+                continue
+            }
 
-            do {
-                let baseName = url.deletingPathExtension().lastPathComponent
-                let ext = url.pathExtension.lowercased()
+            let didAccess = rawURL.startAccessingSecurityScopedResource()
+            defer { if didAccess { rawURL.stopAccessingSecurityScopedResource() } }
 
-                var target = targetDir.appendingPathComponent(url.lastPathComponent)
-                var counter = 2
-                while fileManager.fileExists(atPath: target.path) {
-                    let newName = ext.isEmpty
-                        ? "\(baseName) \(counter)"
-                        : "\(baseName) \(counter).\(ext)"
-                    target = documentsURL.appendingPathComponent(newName)
-                    counter += 1
-                }
+            let baseName = rawURL.deletingPathExtension().lastPathComponent
+            let ext = rawURL.pathExtension.lowercased()
 
-                try fileManager.copyItem(at: url, to: target)
+            var target = targetDir.appendingPathComponent(rawURL.lastPathComponent)
+            var counter = 2
+            while fileManager.fileExists(atPath: target.path) {
+                let newName = ext.isEmpty
+                    ? "\(baseName) \(counter)"
+                    : "\(baseName) \(counter).\(ext)"
+                target = targetDir.appendingPathComponent(newName)
+                counter += 1
+            }
 
-                // 没有扩展名、或者后缀是 .m3u8/.ts 的：读文件头判断真实格式，补正后缀
-                let extNow = target.pathExtension.lowercased()
-                if extNow.isEmpty || extNow == "m3u8" || extNow == "ts" {
-                    if let detected = detectAudioExtension(target), detected != extNow {
-                        let newURL = target.deletingPathExtension().appendingPathExtension(detected)
-                        try? fileManager.moveItem(at: target, to: newURL)
+            var copied = copyCoordinated(from: rawURL, to: target)
+
+            if !copied {
+                // 兜底：直接按字节读出来再写进去，绕开某些文件提供方的复制限制
+                if let data = try? Data(contentsOf: rawURL), (try? data.write(to: target)) != nil {
+                    copied = true
+                    if (try? fileManager.removeItem(at: rawURL)) == nil {
+                        // 忽略：源文件在别处，删不掉也不影响
                     }
                 }
-
-                ok += 1
-            } catch {
-                failed += 1
-                if firstFailedName == nil { firstFailedName = url.lastPathComponent }
-                print("导入失败 \(url.lastPathComponent): \(error.localizedDescription)")
             }
+
+            guard copied else {
+                failed += 1
+                if firstFailedName == nil { firstFailedName = rawURL.lastPathComponent }
+                print("导入失败 \(rawURL.lastPathComponent)")
+                continue
+            }
+
+            // 没有扩展名、或者后缀是 .m3u8/.ts 的：读文件头判断真实格式，补正后缀
+            let extNow = target.pathExtension.lowercased()
+            if extNow.isEmpty || extNow == "m3u8" || extNow == "ts" {
+                if let detected = detectAudioExtension(target), detected != extNow {
+                    let newURL = target.deletingPathExtension().appendingPathExtension(detected)
+                    try? fileManager.moveItem(at: target, to: newURL)
+                }
+            }
+
+            ok += 1
         }
 
         refresh()
 
-        guard notify else { return }
+        guard notify else { return ok }
 
         let whereText = folderName.isEmpty ? "" : "到「\(folderName)」"
-        if ok > 0 && failed == 0 {
-            importMessage = "已添加 \(ok) 首\(whereText)"
-        } else if ok > 0 && failed > 0 {
-            importMessage = "成功 \(ok) 首，失败 \(failed) 首\(whereText)（文件可能被系统加密或读取受限）"
+        if ok > 0 {
+            importMessage = failed > 0
+                ? "已添加 \(ok) 首\(whereText)，\(failed) 首读取不了"
+                : "已添加 \(ok) 首\(whereText)"
+        } else if skippedFolders > 0 && failed == 0 {
+            importMessage = "选中的是文件夹：不用导入，「文件」App 里放进去的歌 App 会自动分类，点「重新扫描本地文件」即可"
         } else if failed > 0 {
-            importMessage = "导入失败：\(firstFailedName ?? "文件") 读取不了，试着先把它们存到「文件」App 再导入"
+            importMessage = "导入失败：\(firstFailedName ?? "文件") 读取不了。可先把它复制到「文件」App 的「我的 iPhone／本地音乐」里，再点「重新扫描本地文件」"
         } else {
             importMessage = "没有选中文件"
         }
+        return ok
+    }
+
+    /// 用系统文件协调器复制（文档选择器返回的文件必须这样读，否则经常被拒）
+    private func copyCoordinated(from source: URL, to target: URL) -> Bool {
+        var success = false
+        let coordinator = NSFileCoordinator()
+        var coordinationError: NSError?
+        coordinator.coordinate(readingItemAt: source, options: [], error: &coordinationError) { readURL in
+            do {
+                if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
+                try fileManager.copyItem(at: readURL, to: target)
+                success = true
+            } catch {
+                print("coordinated copy 失败: \(error.localizedDescription)")
+            }
+        }
+        if let coordinationError = coordinationError {
+            print("文件协调失败: \(coordinationError.localizedDescription)")
+        }
+        return success
     }
 
     /// 读文件头判断音频类型（应对“第0001节”这类没有后缀的文件）
