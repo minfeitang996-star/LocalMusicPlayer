@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import UIKit
 
 // MARK: - 配色
@@ -139,6 +139,9 @@ struct PlayerView: View {
     @State private var spinOffset: Double = 0
     @State private var spinStart: Date = Date()
 
+    private enum PanelKind { case sleep, rate, ab }
+    @State private var activePanel: PanelKind?
+
     private let spinSpeed: Double = 18   // 每秒转多少度，20 秒一圈
 
     var body: some View {
@@ -189,6 +192,11 @@ struct PlayerView: View {
                 Spacer(minLength: 12)
             }
             .padding(.horizontal, 12)
+
+            if let panel = activePanel {
+                panelView(kind: panel)
+                    .zIndex(3)
+            }
         }
         .onAppear {
             loadLyrics()
@@ -363,21 +371,10 @@ struct PlayerView: View {
         .tint(theme.accent)
     }
 
-    /// 右上角定时关闭按钮
+    /// 右上角定时关闭按钮（点开页面内弹层，不用系统 Menu，避免布局抖动）
     private var sleepButton: some View {
-        Menu {
-            Button("15 分钟后停") { engine.setSleepTimer(minutes: 15) }
-            Button("30 分钟后停") { engine.setSleepTimer(minutes: 30) }
-            Button("45 分钟后停") { engine.setSleepTimer(minutes: 45) }
-            Button("60 分钟后停") { engine.setSleepTimer(minutes: 60) }
-            Button("90 分钟后停") { engine.setSleepTimer(minutes: 90) }
-            Divider()
-            Button(engine.stopAfterCurrent ? "取消「播完这首就停」" : "播完这首就停") {
-                engine.stopAfterCurrent.toggle()
-            }
-            if engine.sleepRemaining > 0 {
-                Button("取消定时", role: .destructive) { engine.cancelSleepTimer() }
-            }
+        Button {
+            activePanel = .sleep
         } label: {
             VStack(spacing: 1) {
                 Image(systemName: engine.sleepRemaining > 0 ? "timer" : "moon.zzz")
@@ -393,6 +390,7 @@ struct PlayerView: View {
                 in: Capsule()
             )
         }
+        .buttonStyle(.plain)
         .tint(.white.opacity(0.85))
     }
 
@@ -491,6 +489,129 @@ struct PlayerView: View {
             ? spinOffset + date.timeIntervalSince(spinStart) * spinSpeed
             : spinOffset
         return base.truncatingRemainder(dividingBy: 360)
+    }
+
+    // MARK: 页面内弹层（替代系统 Menu，避免弹出时整页布局抖动）
+
+    private func panelView(kind: PanelKind) -> some View {
+        ZStack {
+            Color.black.opacity(0.42)
+                .ignoresSafeArea()
+                .onTapGesture { dismissPanel() }
+
+            VStack(spacing: 0) {
+                Text(panelTitle(kind))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, 8)
+
+                panelRows(kind)
+                    .padding(.bottom, 8)
+            }
+            .frame(width: 300)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(red: 0.11, green: 0.11, blue: 0.14))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.55), radius: 26, x: 0, y: 14)
+        }
+    }
+
+    private func panelTitle(_ kind: PanelKind) -> String {
+        switch kind {
+        case .sleep: return "定时关闭"
+        case .rate: return "播放速度"
+        case .ab: return "A-B 段落循环"
+        }
+    }
+
+    @ViewBuilder
+    private func panelRows(_ kind: PanelKind) -> some View {
+        switch kind {
+        case .sleep:
+            VStack(spacing: 0) {
+                ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
+                    panelRow("\(minutes) 分钟后停") {
+                        engine.setSleepTimer(minutes: minutes)
+                        dismissPanel()
+                    }
+                }
+                panelRow(engine.stopAfterCurrent ? "取消「播完这首就停」" : "播完这首就停",
+                         selected: engine.stopAfterCurrent) {
+                    engine.stopAfterCurrent.toggle()
+                    dismissPanel()
+                }
+                if engine.sleepRemaining > 0 {
+                    panelRow("取消定时（剩 \(engine.sleepRemainingText)）", destructive: true) {
+                        engine.cancelSleepTimer()
+                        dismissPanel()
+                    }
+                }
+            }
+
+        case .rate:
+            VStack(spacing: 0) {
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { value in
+                    panelRow(String(format: "%g 倍速", value),
+                             selected: abs(engine.rate - Float(value)) < 0.01) {
+                        engine.setRate(Float(value))
+                        dismissPanel()
+                    }
+                }
+            }
+
+        case .ab:
+            VStack(spacing: 0) {
+                panelRow(engine.abStart == nil ? "设置 A 点（当前位置）" : "重设 A 点") {
+                    engine.markA()
+                    dismissPanel()
+                }
+                panelRow("设置 B 点（当前位置）") {
+                    engine.markB()
+                    dismissPanel()
+                }
+                if engine.abStart != nil || engine.abEnd != nil {
+                    panelRow("清除 A-B", destructive: true) {
+                        engine.clearAB()
+                        dismissPanel()
+                    }
+                }
+            }
+        }
+    }
+
+    private func panelRow(_ title: String,
+                          destructive: Bool = false,
+                          selected: Bool = false,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                }
+            }
+            .foregroundStyle(destructive ? Color(red: 1.0, green: 0.45, blue: 0.45)
+                                         : (selected ? theme.accent : Color.white.opacity(0.88)))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dismissPanel() {
+        activePanel = nil
     }
 
     private var progressArea: some View {
@@ -601,12 +722,8 @@ struct PlayerView: View {
             }
 
             // 倍速
-            Menu {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { value in
-                    Button(String(format: "%g 倍速", value)) {
-                        engine.setRate(Float(value))
-                    }
-                }
+            Button {
+                activePanel = .rate
             } label: {
                 VStack(spacing: 5) {
                     Text(rateText)
@@ -619,19 +736,8 @@ struct PlayerView: View {
             }
 
             // A-B 段落循环
-            Menu {
-                Button(engine.abStart == nil ? "设置 A 点（当前位置）" : "重设 A 点") {
-                    engine.markA()
-                }
-                Button("设置 B 点（当前位置）") {
-                    engine.markB()
-                }
-                .disabled(engine.abStart == nil)
-                if engine.abStart != nil || engine.abEnd != nil {
-                    Button("清除 A-B", role: .destructive) {
-                        engine.clearAB()
-                    }
-                }
+            Button {
+                activePanel = .ab
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: engine.isABLoop ? "repeat.circle.fill" : "repeat.circle")
