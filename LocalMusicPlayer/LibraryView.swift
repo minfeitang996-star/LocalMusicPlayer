@@ -26,7 +26,7 @@ struct LibraryView: View {
             list = recent.compactMap { id in library.tracks.first(where: { $0.id == id }) }
         }
         if let folder = selectedFolder {
-            list = list.filter { $0.folder == folder }
+            list = list.filter { library.folderName(of: $0) == folder }
         }
         if showFavoriteOnly {
             list = list.filter { library.isFavorite($0) }
@@ -91,15 +91,14 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showFolderSheet) {
                 FolderSheet(
-                    folders: library.folders.filter { !$0.isEmpty },
-                    songCount: { library.songCount(in: $0) },
+                    library: library,
                     currentFolder: selectedFolder ?? "",
-                    selectedCount: selectedIDs.count,
-                    onCreate: { library.createFolder(named: $0) },
+                    selectedIDs: $selectedIDs,
                     onChoose: { folder in
                         selectedFolder = folder.isEmpty ? nil : folder
                         showFolderSheet = false
                     },
+                    onDone: { showFolderSheet = false },
                     onMove: { folder in
                         let chosen = library.tracks.filter { selectedIDs.contains($0.id) }
                         if let current = engine.current, chosen.contains(where: { $0.id == current.id }) {
@@ -109,16 +108,16 @@ struct LibraryView: View {
                         selectedIDs.removeAll()
                         selectMode = false
                         selectedFolder = folder.isEmpty ? nil : folder
-                        moveNotice = "已把 \(count) 首歌移进「\(folder.isEmpty ? "根目录" : folder)」"
+                        moveNotice = count > 0
+                            ? "已把 \(count) 首歌放进「\(folder.isEmpty ? "未分组" : folder)」"
+                            : "没有可移动的歌"
                         return count
                     },
-                    onRefresh: { library.refresh() },
                     onDeleteAll: {
                         engine.stop()
                         library.deleteAll()
                         showFolderSheet = false
-                    },
-                    onClose: { showFolderSheet = false }
+                    }
                 )
             }
             .alert("导入结果", isPresented: Binding(
@@ -462,7 +461,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.0（文件夹管理页面）")
+                Text("糖敏飞 v3.2（文件夹真能建也能放歌）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -628,120 +627,166 @@ struct MiniPlayerBar: View {
     }
 }
 
+
 // MARK: - 文件夹管理
 
 struct FolderSheet: View {
-    let folders: [String]
-    let songCount: (String) -> Int
+    @ObservedObject var library: MusicLibrary
     let currentFolder: String
-    let selectedCount: Int
-    let onCreate: (String) -> String
+    @Binding var selectedIDs: Set<String>
     let onChoose: (String) -> Void
+    let onDone: () -> Void
     let onMove: (String) -> Int
-    let onRefresh: () -> Void
     let onDeleteAll: () -> Void
-    let onClose: () -> Void
 
     @State private var newName = ""
     @State private var hint = ""
-
-    private var trimmedName: String {
-        newName.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 8) {
-                        TextField("新文件夹名，比如 刘德华", text: $newName)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-
-                        Button("新建") {
-                            let created = onCreate(newName)
-                            if created.isEmpty {
-                                hint = "名字不能为空，换个名字再试"
-                            } else {
-                                newName = ""
-                                hint = "已创建「\(created)」，点文件夹名就能切过去"
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(trimmedName.isEmpty)
-                    }
-                } header: {
-                    Text("新建文件夹")
-                } footer: {
-                    Text(hint.isEmpty
-                         ? (selectedCount > 0
-                            ? "已勾选 \(selectedCount) 首，建好后点下面文件夹右侧的「移进来」。"
-                            : "建好后点文件夹名切换过去，再用顶部「选择」勾歌，回来这里移入。")
-                         : hint)
-                }
-
-                Section("文件夹（点名字切换）") {
-                    folderRow(title: "全部歌曲", folder: "", count: nil)
-
-                    if folders.isEmpty {
-                        Text("还没有文件夹，在上面输入名字新建一个")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    ForEach(folders, id: \.self) { folder in
-                        folderRow(title: (folder as NSString).lastPathComponent,
-                                  folder: folder,
-                                  count: songCount(folder))
-                    }
-                }
-
-                Section {
-                    Button("重新扫描本地文件") { onRefresh() }
-                    Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                }
+            VStack(spacing: 0) {
+                createBar
+                Divider().opacity(0.3)
+                folderList
             }
             .navigationTitle("文件夹")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { onClose() }
+                    Button("完成") { onDone() }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
-    private func folderRow(title: String, folder: String, count: Int?) -> some View {
+    // 新建区放在列表外面，点「新建」绝不会被列表吞掉
+    private var createBar: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                TextField("输入新文件夹名，比如 刘德华", text: $newName)
+                    .focused($nameFocused)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.done)
+                    .onSubmit { createAction() }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                Button(action: createAction) {
+                    Text("新建")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(Color.blue, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(hintText)
+                .font(.system(size: 12))
+                .foregroundStyle(hint.isEmpty ? Color.secondary : Color.blue)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    private var hintText: String {
+        if !hint.isEmpty { return hint }
+        if !selectedIDs.isEmpty {
+            return "已勾选 \(selectedIDs.count) 首，点文件夹右边的按钮就能放进去"
+        }
+        return "建好后点文件夹名字切换过去，再用顶部的「选择」勾歌，回来这里放进去"
+    }
+
+    private func createAction() {
+        let clean = library.createFolder(named: newName)
+        if clean.isEmpty {
+            hint = "名字不能为空，换个名字再试"
+        } else {
+            newName = ""
+            nameFocused = false
+            hint = "已创建「\(clean)」，下面列表中就有，点名字即可切换"
+        }
+    }
+
+    private var folderList: some View {
+        List {
+            Section {
+                folderRow(title: "全部歌曲",
+                          subtitle: "共 \(library.tracks.count) 首",
+                          folder: "",
+                          showsMove: false)
+            }
+
+            Section {
+                if library.folders.isEmpty {
+                    Text("还没有文件夹，在上面输入名字后点「新建」")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(library.folders, id: \.self) { folder in
+                        folderRow(title: (folder as NSString).lastPathComponent,
+                                  subtitle: "\(library.songCount(in: folder)) 首歌",
+                                  folder: folder,
+                                  showsMove: true)
+                    }
+                    .onDelete { indexSet in
+                        let targets = indexSet.compactMap { idx -> String? in
+                            guard idx < library.folders.count else { return nil }
+                            return library.folders[idx]
+                        }
+                        for name in targets { library.removeFolder(named: name) }
+                    }
+                }
+            } header: {
+                Text("文件夹（点名字切换，左滑可删除）")
+            }
+
+            Section {
+                Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
+            }
+        }
+.listStyle(.insetGrouped)
+    }
+
+    private func folderRow(title: String, subtitle: String, folder: String, showsMove: Bool) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 15, weight: .medium))
-                if let count {
-                    Text("\(count) 首歌")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+                    .font(.system(size: 15, weight: .semibold))
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { onChoose(folder) }
 
             if currentFolder == folder {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14))
+                    .font(.system(size: 13))
                     .foregroundStyle(.tint)
             }
 
-            if selectedCount > 0 {
-                Button("移进来 \(selectedCount) 首") {
-                    let moved = onMove(folder)
-                    hint = moved > 0 ? "已移入 \(moved) 首" : "没有可移动的歌"
+            if showsMove && !selectedIDs.isEmpty {
+                Button {
+                    let n = onMove(folder)
+                    hint = n > 0 ? "已把 \(n) 首放进「\(title)」" : "没有可移动的歌"
+                } label: {
+                    Text("放 \(selectedIDs.count) 首进这里")
+                        .font(.system(size: 12, weight: .semibold))
                 }
-                .buttonStyle(.bordered)
-                .font(.system(size: 12, weight: .semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { onChoose(folder) }
+        .padding(.vertical, 2)
     }
 }
