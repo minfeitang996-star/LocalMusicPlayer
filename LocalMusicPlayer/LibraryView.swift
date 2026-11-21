@@ -9,12 +9,17 @@ struct LibraryView: View {
     @State private var showImporter = false
     @State private var showPlayer = false
     @State private var showFavoriteOnly = false
+    @State private var showRecentOnly = false
     @State private var searchText = ""
     @State private var showDeleteAllConfirm = false
     @State private var selectedFolder: String? = nil
 
     var filteredTracks: [Track] {
         var list = library.tracks
+        if showRecentOnly {
+            let recent = engine.recentIDs
+            list = recent.compactMap { id in library.tracks.first(where: { $0.id == id }) }
+        }
         if let folder = selectedFolder {
             list = list.filter { $0.folder == folder }
         }
@@ -52,12 +57,21 @@ struct LibraryView: View {
             .searchable(text: $searchText, prompt: "搜索歌名或歌手")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showFavoriteOnly.toggle()
+                    Menu {
+                        Button(showFavoriteOnly ? "只看收藏（已开）" : "只看收藏") {
+                            showFavoriteOnly.toggle()
+                            if showFavoriteOnly { showRecentOnly = false }
+                        }
+                        Button(showRecentOnly ? "最近播放（已开）" : "最近播放") {
+                            showRecentOnly.toggle()
+                            if showRecentOnly { showFavoriteOnly = false }
+                        }
                     } label: {
-                        Image(systemName: showFavoriteOnly ? "heart.fill" : "heart")
+                        Image(systemName: showFavoriteOnly
+                              ? "heart.fill"
+                              : (showRecentOnly ? "clock.fill" : "line.3.horizontal.decrease.circle"))
                     }
-                    .tint(showFavoriteOnly ? .pink : .white)
+                    .tint(showFavoriteOnly ? .pink : (showRecentOnly ? AppTheme.accent : .white))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -138,10 +152,10 @@ struct LibraryView: View {
             emptyState
         } else if filteredTracks.isEmpty {
             VStack(spacing: 12) {
-                Image(systemName: showFavoriteOnly ? "heart.slash" : "magnifyingglass")
+                Image(systemName: showRecentOnly ? "clock" : (showFavoriteOnly ? "heart.slash" : "magnifyingglass"))
                     .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.white.opacity(0.5))
-                Text(showFavoriteOnly ? "还没有收藏的歌曲" : "没有找到匹配的歌曲")
+                Text(showRecentOnly ? "还没有播放记录" : (showFavoriteOnly ? "还没有收藏的歌曲" : "没有找到匹配的歌曲"))
                     .foregroundStyle(.white.opacity(0.65))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -246,7 +260,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.1（倍速·歌词·分类·均衡·自动恢复）")
+                Text("糖敏飞 v2.2（续听·15秒·A-B·最近播放）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
