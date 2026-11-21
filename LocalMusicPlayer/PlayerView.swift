@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 import UIKit
 
 // MARK: - 配色
@@ -764,73 +764,3 @@ struct ThemePickerView: View {
     }
 }
 
-// MARK: - 主题选择
-
-struct ThemePickerView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var selected: PlayerTheme = ThemeStore.current
-
-    private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: columns, spacing: 14) {
-                    ForEach(PlayerTheme.allCases) { item in
-                        Button {
-                            selected = item
-                            ThemeStore.set(item)
-                        } label: {
-                            themeCard(item)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(16)
-            }
-            .background(Color(red: 0.04, green: 0.04, blue: 0.06).ignoresSafeArea())
-            .navigationTitle("选择主题")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                        .tint(selected.accent)
-                }
-            }
-        }
-    }
-
-    private func themeCard(_ item: PlayerTheme) -> some View {
-        VStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(item.coverGradient)
-                    .frame(width: 64, height: 64)
-                    .shadow(color: item.glow.opacity(0.6), radius: 12, y: 6)
-                Image(systemName: "music.note")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-
-            VStack(spacing: 3) {
-                Text(item.name)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(selected == item ? "使用中" : "点击切换")
-                    .font(.system(size: 11))
-                    .foregroundStyle(selected == item ? item.accent : Color.white.opacity(0.45))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(LinearGradient(colors: item.bgColors, startPoint: .topLeading, endPoint: .bottomTrailing))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(selected == item ? item.accent : Color.white.opacity(0.10),
-                        lineWidth: selected == item ? 1.8 : 1)
-        )
-    }
-}
