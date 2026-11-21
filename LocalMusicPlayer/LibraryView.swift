@@ -17,6 +17,9 @@ struct LibraryView: View {
     @State private var selectMode = false
     @State private var selectedIDs: Set<String> = []
     @State private var showMoveSheet = false
+    @State private var showNewFolderAlert = false
+    @State private var newFolderName = ""
+    @State private var moveNotice: String? = nil
 
     var filteredTracks: [Track] {
         var list = library.tracks
@@ -97,10 +100,31 @@ struct LibraryView: View {
                     if let current = engine.current, chosen.contains(where: { $0.id == current.id }) {
                         engine.stop()
                     }
-                    library.moveTracks(chosen, to: folder)
+                    let count = library.moveTracks(chosen, to: folder)
                     showMoveSheet = false
                     exitSelectMode()
+                    selectedFolder = folder
+                    moveNotice = "已把 \(count) 首歌移进「\(folder)」"
                 }
+            }
+            .alert("新建文件夹", isPresented: $showNewFolderAlert) {
+                TextField("文件夹名，比如 刘德华", text: $newFolderName)
+                Button("创建") {
+                    let name = library.createFolder(named: newFolderName)
+                    if !name.isEmpty { selectedFolder = name }
+                    newFolderName = ""
+                }
+                Button("取消", role: .cancel) { newFolderName = "" }
+            } message: {
+                Text("建好后文件夹条里会马上出现这个名字；再点「选择」勾歌，移进去。")
+            }
+            .alert("已移动", isPresented: Binding(
+                get: { moveNotice != nil },
+                set: { newValue in if !newValue { moveNotice = nil } }
+            )) {
+                Button("好", role: .cancel) { moveNotice = nil }
+            } message: {
+                Text(moveNotice ?? "")
             }
             .alert("导入结果", isPresented: Binding(
                 get: { library.importMessage != nil },
@@ -147,7 +171,7 @@ struct LibraryView: View {
                 Image(systemName: showRecentOnly ? "clock" : (showFavoriteOnly ? "heart.slash" : "magnifyingglass"))
                     .font(.system(size: 36, weight: .light))
                     .foregroundStyle(.white.opacity(0.5))
-                Text(showRecentOnly ? "还没有播放记录" : (showFavoriteOnly ? "还没有收藏的歌曲" : "没有找到匹配的歌曲"))
+                Text(emptyListText)
                     .foregroundStyle(.white.opacity(0.65))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -252,6 +276,10 @@ struct LibraryView: View {
                     library.refresh()
                 }
 
+                toolButton(icon: "folder.badge.plus", title: "新建文件夹") {
+                    showNewFolderAlert = true
+                }
+
                 if !filteredTracks.isEmpty {
                     toolButton(icon: selectMode ? "checkmark.circle.fill" : "checklist",
                                title: selectMode ? "选择中" : "选择",
@@ -294,6 +322,15 @@ struct LibraryView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    private var emptyListText: String {
+        if showRecentOnly { return "还没有播放记录" }
+        if showFavoriteOnly { return "还没有收藏的歌曲" }
+        if selectedFolder != nil, searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "这个文件夹还没有歌"
+        }
+        return "没有找到匹配的歌曲"
     }
 
     // MARK: 多选与移入文件夹
@@ -425,7 +462,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v2.8（独立文件夹·多选移动）")
+                Text("糖敏飞 v2.9（先建文件夹再移动）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
