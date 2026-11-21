@@ -107,13 +107,34 @@ final class MusicLibrary: ObservableObject {
         diagnostics = diag
 
         var folderSet = Set<String>()
-        for track in found { folderSet.insert(track.folder) }
+        for track in found where !track.folder.isEmpty { folderSet.insert(track.folder) }
+
+        // 空文件夹也要出现在分类条里（先建文件夹、之后再往里移歌的场景）
+        if let dirEnum = fileManager.enumerator(
+            at: documentsURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) {
+            for case let dirURL as URL in dirEnum {
+                let isDir = (try? dirURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+                if isDir {
+                    let rel = relativeDir(dirURL)
+                    if !rel.isEmpty { folderSet.insert(rel) }
+                }
+            }
+        }
+
         folders = folderSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// 取文件所在子目录（相对 App 文档目录，根目录返回空字符串）
     private func relativeFolder(of url: URL) -> String {
-        let dir = url.deletingLastPathComponent().path
+        relativeDir(url.deletingLastPathComponent())
+    }
+
+    /// 取某个目录相对 App 文档目录的路径（根目录返回空字符串）
+    private func relativeDir(_ url: URL) -> String {
+        let dir = url.path
         let base = documentsURL.path
         guard dir.hasPrefix(base) else { return "" }
         var rel = String(dir.dropFirst(base.count))
@@ -223,16 +244,20 @@ final class MusicLibrary: ObservableObject {
         refresh()
     }
 
-    /// 把选中的歌移动到一个（新的或已有的）文件夹里，folder 为空表示根目录
-    func moveTracks(_ tracks: [Track], to folder: String) {
-        let name = folder.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
+    /// 把选中的歌移动到一个（新的或已有的）文件夹里，返回成功处理的数目
+    @discardableResult
+    func moveTracks(_ tracks: [Track], to folder: String) -> Int {
+        let name = sanitizeFolderName(folder)
         let targetDir = name.isEmpty ? documentsURL : documentsURL.appendingPathComponent(name, isDirectory: true)
         try? fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
 
+        var moved = 0
         for track in tracks {
-            if track.url.deletingLastPathComponent().standardizedFileURL == targetDir.standardizedFileURL { continue }
+            if track.url.deletingLastPathComponent().standardizedFileURL == targetDir.standardizedFileURL {
+                moved += 1
+                continue
+            }
+
             var dest = targetDir.appendingPathComponent(track.url.lastPathComponent)
             var index = 2
             while fileManager.fileExists(atPath: dest.path) {
@@ -242,9 +267,39 @@ final class MusicLibrary: ObservableObject {
                 dest = targetDir.appendingPathComponent(ext.isEmpty ? base + extra : "\(base)\(extra).\(ext)")
                 index += 1
             }
-            try? fileManager.moveItem(at: track.url, to: dest)
+
+            do {
+                try fileManager.moveItem(at: track.url, to: dest)
+                moved += 1
+            } catch {
+                // 个别文件直接 move 失败时，退回“复制 + 删原文件”
+                if (try? fileManager.copyItem(at: track.url, to: dest)) != nil {
+                    try? fileManager.removeItem(at: track.url)
+                    moved += 1
+                }
+            }
         }
+
         refresh()
+        return moved
+    }
+
+    /// 新建一个文件夹（可以是空的），返回实际使用的目录名
+    @discardableResult
+    func createFolder(named name: String) -> String {
+        let clean = sanitizeFolderName(name)
+        guard !clean.isEmpty, clean != "." , clean != ".." else { return "" }
+        let dir = documentsURL.appendingPathComponent(clean, isDirectory: true)
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        refresh()
+        return clean
+    }
+
+    private func sanitizeFolderName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
     }
 
     func deleteAll() {
