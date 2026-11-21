@@ -36,6 +36,14 @@ final class AudioEngine: NSObject, ObservableObject {
     @Published var eqGains: [Float] = [0, 0, 0, 0, 0]
     @Published var eqPresetName = "原声"
 
+    /// A-B 段落循环
+    @Published var abStart: Double?
+    @Published var abEnd: Double?
+    @Published var isABLoop = false
+
+    /// 最近播放（fileName 列表）
+    @Published private(set) var recentIDs: [String] = []
+
     static let eqFrequencies: [Float] = [60, 230, 910, 3500, 14000]
 
     // MARK: 音频引擎
@@ -68,6 +76,9 @@ final class AudioEngine: NSObject, ObservableObject {
         configureSession()
         configureEQ()
         restoreSettings()
+        if let ids = UserDefaults.standard.array(forKey: "recentTracks") as? [String] {
+            recentIDs = ids
+        }
         registerRemoteCommands()
         observeInterruptions()
     }
@@ -171,6 +182,44 @@ final class AudioEngine: NSObject, ObservableObject {
         }
         updateNowPlaying()
         savePlaybackState()
+    }
+
+    /// 快退 / 快进（秒）
+    func skip(by seconds: Double) {
+        guard current != nil else { return }
+        seek(to: min(max(0, elapsed + seconds), max(0, duration - 0.2)))
+    }
+
+    // MARK: - A-B 段落循环
+
+    func markA() {
+        abStart = elapsed
+        abEnd = nil
+        isABLoop = false
+    }
+
+    func markB() {
+        guard let a = abStart, elapsed > a + 1 else { return }
+        abEnd = elapsed
+        isABLoop = true
+        seek(to: a)
+    }
+
+    func clearAB() {
+        abStart = nil
+        abEnd = nil
+        isABLoop = false
+    }
+
+    // MARK: - 最近播放
+
+    private func addRecent(_ track: Track) {
+        var ids = recentIDs
+        ids.removeAll { $0 == track.id }
+        ids.insert(track.id, at: 0)
+        if ids.count > 30 { ids = Array(ids.prefix(30)) }
+        recentIDs = ids
+        UserDefaults.standard.set(ids, forKey: "recentTracks")
     }
 
     func stop() {
@@ -336,6 +385,19 @@ final class AudioEngine: NSObject, ObservableObject {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
     }
 
+    /// 每首歌独立的播放位置（听书续听）
+    private func savedPosition(for track: Track) -> Double? {
+        let dict = UserDefaults.standard.dictionary(forKey: "trackPositions") ?? [:]
+        return (dict[track.id] as? NSNumber)?.doubleValue
+    }
+
+    private func rememberPosition() {
+        guard let current else { return }
+        var dict = UserDefaults.standard.dictionary(forKey: "trackPositions") ?? [:]
+        dict[current.id] = elapsed
+        UserDefaults.standard.set(dict, forKey: "trackPositions")
+    }
+
     func savePlaybackState() {
         guard let current else { return }
         var rel = current.url.path
@@ -401,6 +463,12 @@ final class AudioEngine: NSObject, ObservableObject {
             startDisplayTimer()
             loadArtwork(track.url)
             updateNowPlaying()
+
+            // 这首歌上次听到哪，就接着从哪播
+            if let saved = savedPosition(for: track), saved > 2, saved < duration - 2 {
+                seek(to: saved)
+            }
+            addRecent(track)
         } catch {
             print("播放失败 \(track.fileName): \(error.localizedDescription)")
             current = track
@@ -512,6 +580,12 @@ final class AudioEngine: NSObject, ObservableObject {
         if second != lastSaveSecond {
             lastSaveSecond = second
             savePlaybackState()
+            rememberPosition()
+        }
+
+        // A-B 循环：播到 B 点就跳回 A 点
+        if isABLoop, let a = abStart, let b = abEnd, elapsed >= b - 0.03 {
+            seek(to: a)
         }
     }
 
@@ -525,6 +599,7 @@ final class AudioEngine: NSObject, ObservableObject {
                 if let data = try? await item.load(.dataValue),
                    let image = UIImage(data: data) {
                     self.artwork = image
+                    self.updateNowPlaying()
                     return
                 }
             }
@@ -544,6 +619,9 @@ final class AudioEngine: NSObject, ObservableObject {
         info[MPMediaItemPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(rate) : 0.0
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
