@@ -461,7 +461,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.3（支持 m3u8 音频）")
+                Text("糖敏飞 v3.4（任何后缀都能识别）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -750,6 +750,10 @@ struct FolderSheet: View {
             }
 
             Section {
+                Button("重新扫描本地文件（放进新歌后点这里）") {
+                    library.refresh()
+                    hint = "已重新扫描，共 \(library.tracks.count) 首"
+                }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
             }
         }
