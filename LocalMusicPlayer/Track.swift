@@ -1,18 +1,19 @@
-import Foundation
-
+﻿import Foundation
 /// 一首本地歌曲
 struct Track: Identifiable, Hashable {
-    /// 用文件名作为唯一标识
-    var id: String { fileName }
-
     let url: URL
     let fileName: String
+    /// 相对 App 文档目录的路径（根目录下的歌就是文件名，子目录是 “文件夹/文件名”）
+    var relPath: String = ""
     var title: String
     var artist: String?
     var duration: Double
     var fileSize: Int64
-    /// 所在子文件夹（相对 App 文档目录，根目录为空字符串）
+    /// 文件实际所在子文件夹（相对 App 文档目录，根目录为空字符串）
     var folder: String = ""
+
+    /// 唯一标识：用相对路径，避免不同文件夹里同名文件互相顶掉
+    var id: String { relPath.isEmpty ? fileName : relPath }
 
     /// 同名 .lrc 歌词文件
     var lyricsURL: URL? {
@@ -45,10 +46,10 @@ struct Track: Identifiable, Hashable {
     }
 
     static func == (lhs: Track, rhs: Track) -> Bool {
-        lhs.fileName == rhs.fileName
+        lhs.id == rhs.id
     }
 
     func hash(into hasher: inout Hasher) {
-        hasher.combine(fileName)
+        hasher.combine(id)
     }
 }
