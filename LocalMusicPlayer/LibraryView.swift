@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -51,6 +51,7 @@ struct LibraryView: View {
                     if !library.folders.isEmpty {
                         folderBar
                     }
+                    memoryBar
                     mainContent
                 }
             }
@@ -169,6 +170,12 @@ struct LibraryView: View {
             .onChange(of: library.tracks.count) { _ in
                 // 扫描出新数据后，再尝试恢复上次播放
                 engine.restore(from: library.tracks)
+            }
+            .onChange(of: selectedFolder) { newValue in
+                // 换文件夹：把这个文件夹上次停下的那首歌、那秒数装回来（暂停态，不自动出声）
+                if let folder = newValue {
+                    engine.restoreScope(folder: folder, from: library.tracks)
+                }
             }
         }
     }
@@ -456,6 +463,33 @@ struct LibraryView: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
+    private var memoryBar: some View {
+        if let folder = selectedFolder, let memory = engine.folderMemory(folder: folder) {
+            HStack(spacing: 7) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
+                Text("上次听到 \(memory.title) · \(AudioEngine.timeText(memory.position))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                Button {
+                    engine.jumpToMemory(folder: folder, from: library.tracks)
+                } label: {
+                    Text("继续收听")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+    }
+
     private func folderName(_ folder: String) -> String {
         if folder.isEmpty { return "根目录" }
         return (folder as NSString).lastPathComponent
@@ -483,7 +517,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.9（文件夹里的歌能认了）")
+                Text("糖敏飞 v3.10（每个文件夹各记各的进度）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -803,7 +837,7 @@ struct FolderSheet: View {
                     hint = "已重新扫描，共 \(library.tracks.count) 首"
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.9")
+                Text("当前版本 v3.10")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
