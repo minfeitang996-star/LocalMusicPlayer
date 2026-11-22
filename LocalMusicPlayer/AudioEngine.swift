@@ -433,6 +433,34 @@ final class AudioEngine: NSObject, ObservableObject {
         return (title, max(0, position))
     }
 
+    /// 某首歌现在停在第几秒（没有记录返回 nil）
+    func position(of track: Track) -> Double? {
+        savedPosition(for: track)
+    }
+
+    /// 续听中心一行的数据
+    struct ScopeMemory: Identifiable {
+        let scope: String
+        let title: String
+        let position: Double
+        let updated: Double
+        var id: String { scope }
+    }
+
+    /// 续听中心用：所有文件夹的记忆，最近更新的排前面
+    func allScopeMemories() -> [ScopeMemory] {
+        guard let dict = UserDefaults.standard.dictionary(forKey: Self.scopeStatesKey) else { return [] }
+        var result: [ScopeMemory] = []
+        for (key, value) in dict {
+            guard let entry = value as? [String: Any],
+                  let title = entry["title"] as? String, !title.isEmpty else { continue }
+            let position = (entry["position"] as? NSNumber)?.doubleValue ?? 0
+            let updated = (entry["updated"] as? NSNumber)?.doubleValue ?? 0
+            result.append(ScopeMemory(scope: key, title: title, position: position, updated: updated))
+        }
+        return result.sorted { $0.updated > $1.updated }
+    }
+
     static func timeText(_ seconds: Double) -> String {
         let total = Int(max(0, seconds).rounded())
         if total >= 3600 {
