@@ -17,6 +17,7 @@ struct LibraryView: View {
     @State private var selectMode = false
     @State private var selectedIDs: Set<String> = []
     @State private var showFolderSheet = false
+    @State private var showResumeCenter = false
     @State private var moveNotice: String? = nil
 
     var filteredTracks: [Track] {
@@ -48,6 +49,7 @@ struct LibraryView: View {
                 VStack(spacing: 0) {
                     searchBar
                     toolRow
+                    resumeEntry
                     if !library.folders.isEmpty {
                         folderBar
                     }
@@ -120,6 +122,11 @@ struct LibraryView: View {
                         showFolderSheet = false
                     }
                 )
+            }
+            .sheet(isPresented: $showResumeCenter) {
+                ResumeCenterView()
+                    .environmentObject(engine)
+                    .environmentObject(library)
             }
             .alert("导入结果", isPresented: Binding(
                 get: { library.importMessage != nil },
@@ -222,6 +229,7 @@ struct LibraryView: View {
                         track: track,
                         isPlaying: engine.current == track && engine.isPlaying,
                         isFavorite: library.isFavorite(track),
+                        savedPosition: engine.position(of: track),
                         selecting: selectMode,
                         selected: selectedIDs.contains(track.id)
                     ) {
@@ -463,6 +471,40 @@ struct LibraryView: View {
         .buttonStyle(.plain)
     }
 
+    private var resumeEntry: some View {
+        Button {
+            showResumeCenter = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "clock.arrow.circlepath")
+                Text("续听中心")
+                Spacer(minLength: 8)
+                if let first = engine.allScopeMemories().first {
+                    Text("「\(scopeDisplayName(first.scope))」听到 \(AudioEngine.timeText(first.position))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func scopeDisplayName(_ scope: String) -> String {
+        if scope == "__root__" { return "根目录" }
+        return (scope as NSString).lastPathComponent
+    }
+
     @ViewBuilder
     private var memoryBar: some View {
         if let folder = selectedFolder, let memory = engine.folderMemory(folder: folder) {
@@ -517,7 +559,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.11（文件夹可拖动排序）")
+                Text("糖敏飞 v3.12（已听进度/续听中心/备份）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -553,9 +595,28 @@ struct TrackRow: View {
     let track: Track
     let isPlaying: Bool
     let isFavorite: Bool
+    var savedPosition: Double? = nil
     var selecting: Bool = false
     var selected: Bool = false
     let action: () -> Void
+
+    /// 0 – 1 的进度比例
+    private var progressValue: Double {
+        guard let position = savedPosition, track.duration > 0 else { return 0 }
+        return min(max(0, position / track.duration), 1)
+    }
+
+    /// 已经听到最后 3 秒内，算听完
+    private var isFinished: Bool {
+        guard let position = savedPosition, track.duration > 0 else { return false }
+        return position >= track.duration - 3
+    }
+
+    /// 听到一半、还没听完
+    private var hasProgress: Bool {
+        guard let position = savedPosition else { return false }
+        return position > 2 && !isFinished
+    }
 
     var body: some View {
         Button(action: action) {
@@ -570,15 +631,18 @@ struct TrackRow: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(AppTheme.coverGradient)
                         .frame(width: 48, height: 48)
-                    Image(systemName: isPlaying ? "waveform" : "music.note")
+                    Image(systemName: isFinished ? "checkmark" : (isPlaying ? "waveform" : "music.note"))
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(isFinished ? Color.white.opacity(0.5) : Color.white.opacity(0.9))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(track.title)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(isPlaying ? AppTheme.accent : .white)
+                        .foregroundStyle(
+                            isFinished ? Color.white.opacity(0.4)
+                            : (isPlaying ? AppTheme.accent : .white)
+                        )
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         if let artist = track.artist {
@@ -587,9 +651,20 @@ struct TrackRow: View {
                         }
                         Text(track.durationText)
                         Text(track.sizeText)
+                        if isFinished {
+                            Text("已听完")
+                                .foregroundStyle(Color.white.opacity(0.45))
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.55))
+
+                    if isFinished || hasProgress {
+                        ProgressView(value: progressValue)
+                            .progressViewStyle(.linear)
+                            .tint(isFinished ? Color.white.opacity(0.35) : AppTheme.accent)
+                            .scaleEffect(x: 1, y: 0.7, anchor: .center)
+                    }
                 }
 
                 Spacer(minLength: 8)
@@ -599,9 +674,11 @@ struct TrackRow: View {
                         .font(.caption)
                         .foregroundStyle(.pink)
                 }
-                Image(systemName: "play.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.35))
+                if !isFinished {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.35))
+                }
             }
             .contentShape(Rectangle())
             .padding(.vertical, 6)
@@ -699,6 +776,7 @@ struct FolderSheet: View {
     @State private var hint = ""
     @State private var addTarget: String? = nil
     @State private var showImporter = false
+    @State private var showBackupImporter = false
     @State private var editMode: EditMode = .inactive
     @FocusState private var nameFocused: Bool
 
@@ -750,6 +828,19 @@ struct FolderSheet: View {
             Button("好", role: .cancel) { library.importDetail = nil }
         } message: {
             Text(library.importDetail ?? "")
+        }
+        .fileImporter(
+            isPresented: $showBackupImporter,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let backupURL = urls.first else { return }
+            do {
+                let count = try library.importBackup(from: backupURL)
+                hint = "已恢复 \(count) 项设置，分组、进度、收藏都回来了"
+            } catch {
+                hint = "导入失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -851,8 +942,19 @@ struct FolderSheet: View {
                 if !library.folders.isEmpty {
                     Button("文件夹恢复默认排序（按名字）") { library.resetFolderOrder() }
                 }
+                Button("导出备份（分组/进度/收藏存成文件）") {
+                    do {
+                        let backup = try library.exportBackup()
+                        hint = "备份已存到「文件」App：\(backup.lastPathComponent)"
+                    } catch {
+                        hint = "导出失败：\(error.localizedDescription)"
+                    }
+                }
+                Button("导入备份（选之前导出的 json）") {
+                    showBackupImporter = true
+                }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.11")
+                Text("当前版本 v3.12")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -929,5 +1031,66 @@ struct FolderSheet: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - 续听中心
+
+struct ResumeCenterView: View {
+    @EnvironmentObject private var engine: AudioEngine
+    @EnvironmentObject private var library: MusicLibrary
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                let memories = engine.allScopeMemories()
+                if memories.isEmpty {
+                    Text("还没有播放记录，先去听一集吧")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(memories) { memory in
+                    Button {
+                        let folder = memory.scope == "__root__" ? "" : memory.scope
+                        engine.jumpToMemory(folder: folder, from: library.tracks)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(width: 26)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(memory.scope == "__root__" ? "根目录" : (memory.scope as NSString).lastPathComponent)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Text("听到 \(memory.title) · \(AudioEngine.timeText(memory.position))")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 22))
+                                .foregroundStyle(AppTheme.accent)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Color(red: 0.10, green: 0.10, blue: 0.13))
+                    .listRowSeparatorTint(Color.white.opacity(0.12))
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .navigationTitle("续听中心")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
