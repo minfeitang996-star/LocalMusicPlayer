@@ -34,10 +34,11 @@ struct LocalMusicPlayerApp: App {
                     }
                 }
                 .onChange(of: scenePhase) { newPhase in
-                    // 每次回到前台都重新扫一遍 Documents
+                    // 每次回到前台都重新扫一遍 Documents，并让车机根页同步最新数据
                     if newPhase == .active {
                         library.refresh()
                         engine.resumeIfInterrupted()
+                        CarPlaySceneDelegate.shared?.reloadRootIfNeeded()
                     }
                 }
         }
@@ -46,20 +47,18 @@ struct LocalMusicPlayerApp: App {
 
 /// CarPlay 车机场景：文件夹选集 + 续听 + 正在播放
 @MainActor
-final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplicationSceneDelegate {
+    static weak var shared: CarPlaySceneDelegate?
     private var interfaceController: CPInterfaceController?
+    private var rootTemplate: CPListTemplate?
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController,
                                   to window: CPWindow) {
         self.interfaceController = interfaceController
         let root = CPListTemplate(title: "糖敏飞", sections: buildRootSections())
-        root.willAppear = { [weak self, weak root] in
-            Task { @MainActor in
-                guard let self, let root else { return }
-                root.updateSections(self.buildRootSections())
-            }
-        }
+        rootTemplate = root
+        CarPlaySceneDelegate.shared = self
         interfaceController.setRootTemplate(root, animated: false, completion: nil)
     }
 
@@ -67,6 +66,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController,
                                   from window: CPWindow) {
         self.interfaceController = nil
+        rootTemplate = nil
+        if CarPlaySceneDelegate.shared === self { CarPlaySceneDelegate.shared = nil }
+    }
+
+    /// 手机 App 数据变化后，车机还连着就把根页刷新成最新
+    func reloadRootIfNeeded() {
+        guard interfaceController != nil, let rootTemplate else { return }
+        rootTemplate.updateSections(buildRootSections())
     }
 
     // MARK: 根页：续听 + 文件夹
@@ -93,7 +100,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                     }
                     return item
                 }
-                sections.append(CPListSection(items: items, header: "续听"))
+                sections.append(CPListSection(items: items, header: "续听", sectionIndexTitle: nil))
             }
         }
 
@@ -103,7 +110,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 folderItems.append(folderListItem(folder: folder, displayName: folder))
             }
         }
-        sections.append(CPListSection(items: folderItems, header: "文件夹"))
+        sections.append(CPListSection(items: folderItems, header: "文件夹", sectionIndexTitle: nil))
         return sections
     }
 
@@ -135,12 +142,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             : library.tracks.filter { library.folderName(of: $0) == folder }
 
         let template = CPListTemplate(title: displayName, sections: buildTrackSections(tracks: tracks))
-        template.willAppear = { [weak self, weak template] in
-            Task { @MainActor in
-                guard let self, let template else { return }
-                template.updateSections(self.buildTrackSections(tracks: tracks))
-            }
-        }
         interfaceController?.pushTemplate(template, animated: true, completion: nil)
     }
 
@@ -169,7 +170,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
             return item
         }
-        return [CPListSection(items: items)]
+        return [CPListSection(items: items, header: nil, sectionIndexTitle: nil)]
     }
 
     // MARK: 续听

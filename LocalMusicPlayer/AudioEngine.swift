@@ -941,4 +941,96 @@ final class AudioEngine: NSObject, ObservableObject {
             }
         })
     }
+
+    // MARK: - 淡入淡出
+
+    private func cancelFade() {
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+        isFadingOut = false
+    }
+
+    /// 声音平滑降到 0 再执行动作（暂停用），全程约 0.36 秒
+    private func fadeOut(then completion: @escaping () -> Void) {
+        cancelFade()
+        fadeGeneration += 1
+        let generation = fadeGeneration
+        isFadingOut = true
+        let startVolume = max(0.0001, playerNode.volume)
+        let steps = 12
+        var step = 0
+
+        let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] t in
+            Task { @MainActor in
+                guard let self else { t.invalidate(); return }
+                guard self.fadeGeneration == generation else { t.invalidate(); return }
+                step += 1
+                self.playerNode.volume = startVolume * (1.0 - Double(step) / Double(steps))
+                if step >= steps {
+                    t.invalidate()
+                    self.fadeTimer = nil
+                    self.isFadingOut = false
+                    completion()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fadeTimer = timer
+    }
+
+    /// 声音从 0 平滑拉回正常（新歌开头/恢复播放用）
+    private func fadeIn() {
+        cancelFade()
+        fadeGeneration += 1
+        let generation = fadeGeneration
+        let steps = 12
+        var step = 0
+        playerNode.volume = 0
+
+        let timer = Timer(timeInterval: 0.03, repeats: true) { [weak self] t in
+            Task { @MainActor in
+                guard let self else { t.invalidate(); return }
+                guard self.fadeGeneration == generation else { t.invalidate(); return }
+                step += 1
+                self.playerNode.volume = min(1, Double(step) / Double(steps))
+                if step >= steps {
+                    t.invalidate()
+                    self.fadeTimer = nil
+                    self.playerNode.volume = 1
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fadeTimer = timer
+    }
+
+    // MARK: - 小组件共享数据
+
+    /// 把当前集、进度、播放状态写进 App Group 共享域，桌面小组件直接读
+    func publishToWidget() {
+        guard let suite = UserDefaults(suiteName: Self.widgetSuiteName) else { return }
+        guard let current else {
+            suite.removeObject(forKey: "widgetTitle")
+            suite.removeObject(forKey: "widgetSubtitle")
+            suite.removeObject(forKey: "widgetPosition")
+            suite.removeObject(forKey: "widgetDuration")
+            suite.removeObject(forKey: "widgetPlaying")
+            suite.removeObject(forKey: "widgetUpdated")
+            return
+        }
+
+        suite.set(current.title, forKey: "widgetTitle")
+        suite.set(elapsed, forKey: "widgetPosition")
+        suite.set(duration, forKey: "widgetDuration")
+        suite.set(isPlaying, forKey: "widgetPlaying")
+        suite.set(Date().timeIntervalSince1970, forKey: "widgetUpdated")
+
+        let subtitle: String
+        if duration > 0 && elapsed >= duration - 1 {
+            subtitle = "已听完"
+        } else {
+            subtitle = "听到 \(Self.timeText(elapsed))"
+        }
+        suite.set(subtitle, forKey: "widgetSubtitle")
+    }
 }
