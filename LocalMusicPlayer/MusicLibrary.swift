@@ -692,4 +692,81 @@ final class MusicLibrary: ObservableObject {
     private func saveFavorites() {
         UserDefaults.standard.set(Array(favorites), forKey: favoritesKey)
     }
+
+    // MARK: - 备份与恢复
+
+    /// 备份时要带走的全部设置项（分组、进度、收藏、时长缓存都在里面）
+    private static let backupKeys = [
+        "favoriteTrackIDs", "customFolderNames", "trackFolderAssignments",
+        "trackDurationCache", "customFolderOrder", "trackPositions",
+        "folderPlaybackStates", "recentTracks",
+        "lastTrackPath", "lastTrackTitle", "lastTrackPosition"
+    ]
+
+    /// 导出备份：在 Documents 里生成一个 json 文件，「文件」App 里能看到、能拷走
+    @discardableResult
+    func exportBackup() throws -> URL {
+        var data: [String: Any] = [:]
+        for key in Self.backupKeys {
+            if let value = UserDefaults.standard.object(forKey: key) {
+                data[key] = value
+            }
+        }
+        let wrapper: [String: Any] = [
+            "app": "糖敏飞音乐播放器",
+            "backupVersion": 1,
+            "createdAt": Date().timeIntervalSince1970,
+            "data": data
+        ]
+        let json = try JSONSerialization.data(withJSONObject: wrapper, options: [.prettyPrinted, .sortedKeys])
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        let fileName = "糖敏飞备份-\(formatter.string(from: Date())).json"
+        let url = documentsURL.appendingPathComponent(fileName)
+        try json.write(to: url, options: .atomic)
+        return url
+    }
+
+    /// 导入备份：校验后写回设置，再重新扫描，返回恢复了多少项
+    @discardableResult
+    func importBackup(from url: URL) throws -> Int {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+
+        let json = try Data(contentsOf: url)
+        let wrapper = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+        guard let data = wrapper?["data"] as? [String: Any] else {
+            throw NSError(
+                domain: "backup", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "这个文件不是糖敏飞播放器的备份"]
+            )
+        }
+
+        var count = 0
+        for (key, value) in data where Self.backupKeys.contains(key) {
+            UserDefaults.standard.set(value, forKey: key)
+            count += 1
+        }
+
+        // 内存里的字段也同步成备份里的内容
+        if let saved = UserDefaults.standard.array(forKey: favoritesKey) as? [String] {
+            favorites = Set(saved)
+        }
+        if let saved = UserDefaults.standard.array(forKey: customFoldersKey) as? [String] {
+            customFolders = saved
+        }
+        if let saved = UserDefaults.standard.dictionary(forKey: assignmentsKey) as? [String: String] {
+            assignments = saved
+        }
+        if let saved = UserDefaults.standard.dictionary(forKey: durationCacheKey) as? [String: Double] {
+            durationCache = saved
+        }
+        if let saved = UserDefaults.standard.array(forKey: folderOrderKey) as? [String] {
+            folderOrder = saved
+        }
+
+        refresh()
+        return count
+    }
 }
