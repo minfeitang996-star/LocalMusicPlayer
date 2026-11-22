@@ -82,6 +82,14 @@ final class AudioEngine: NSObject, ObservableObject {
     private var graphAttached = false
     private var wasPlayingBeforeInterruption = false
 
+    /// 淡入淡出渐变
+    private var fadeTimer: Timer?
+    private var fadeGeneration = 0
+    private var isFadingOut = false
+
+    /// 主 App 与小组件共享的设置域（配合 ldid 注入的 App Group 权限）
+    private static let widgetSuiteName = "group.com.localmusicplayer.app"
+
     // MARK: 生命周期
 
     override init() {
@@ -145,17 +153,25 @@ final class AudioEngine: NSObject, ObservableObject {
             try? engine.start()
         }
         playerNode.play()
+        fadeIn()
         isPlaying = true
         startDisplayTimer()
         updateNowPlaying()
+        publishToWidget()
     }
 
     func pause() {
-        playerNode.pause()
-        isPlaying = false
-        stopDisplayTimer()
-        updateNowPlaying()
-        savePlaybackState()
+        guard isPlaying, !isFadingOut else { return }
+        fadeOut { [weak self] in
+            guard let self else { return }
+            self.playerNode.pause()
+            self.isPlaying = false
+            self.playerNode.volume = 1
+            self.stopDisplayTimer()
+            self.updateNowPlaying()
+            self.savePlaybackState()
+            self.publishToWidget()
+        }
     }
 
     func togglePlayPause() {
@@ -186,6 +202,10 @@ final class AudioEngine: NSObject, ObservableObject {
         let frame = AVAudioFramePosition(min(max(0, time), duration) * sampleRate)
         let wasPlaying = isPlaying
 
+        // 拖动进度时取消任何渐变，保证音量正常
+        cancelFade()
+        playerNode.volume = 1
+
         scheduleFrom(frame)
         elapsed = Double(frame) / sampleRate
 
@@ -195,6 +215,7 @@ final class AudioEngine: NSObject, ObservableObject {
         }
         updateNowPlaying()
         savePlaybackState()
+        publishToWidget()
     }
 
     /// 快退 / 快进（秒）
@@ -236,6 +257,8 @@ final class AudioEngine: NSObject, ObservableObject {
     }
 
     func stop() {
+        cancelFade()
+        playerNode.volume = 1
         playerNode.stop()
         engine.stop()
         audioFile = nil
@@ -250,6 +273,7 @@ final class AudioEngine: NSObject, ObservableObject {
         clearSavedState()
         stopDisplayTimer()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        publishToWidget()
     }
 
     func cycleRepeatMode() {
@@ -619,6 +643,7 @@ final class AudioEngine: NSObject, ObservableObject {
             pitchNode.rate = rate
             scheduleFrom(0)
             playerNode.play()
+            fadeIn()
             isPlaying = true
 
             startDisplayTimer()
@@ -631,6 +656,7 @@ final class AudioEngine: NSObject, ObservableObject {
             }
             addRecent(track)
             saveScopeState()
+            publishToWidget()
         } catch {
             print("播放失败 \(track.fileName): \(error.localizedDescription)")
             current = track
@@ -743,6 +769,7 @@ final class AudioEngine: NSObject, ObservableObject {
             lastSaveSecond = second
             savePlaybackState()
             rememberPosition()
+            publishToWidget()
         }
 
         // A-B 循环：播到 B 点就跳回 A 点
@@ -818,6 +845,18 @@ final class AudioEngine: NSObject, ObservableObject {
             Task { @MainActor in self?.seek(to: position) }
             return .success
         }
+
+        // 听书常用：车机和锁屏上的 15 秒快进 / 快退
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: 15)]
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.skip(by: 15) }
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: 15)]
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.skip(by: -15) }
+            return .success
+        }
     }
 
     /// 回到前台时补一次恢复（防止系统没送到中断结束通知）
@@ -837,9 +876,11 @@ final class AudioEngine: NSObject, ObservableObject {
                 try engine.start()
             }
             playerNode.play()
+            fadeIn()
             isPlaying = true
             startDisplayTimer()
             updateNowPlaying()
+            publishToWidget()
         } catch {
             print("恢复播放失败第 \(attempt) 次: \(error.localizedDescription)")
 

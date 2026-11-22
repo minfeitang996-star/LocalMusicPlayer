@@ -34,6 +34,12 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/LocalMusicPlayer.app Payload/
+
+      - name: Pseudo-sign with App Group entitlements (TrollStore)
+        run: |
+          brew install ldid
+          ldid -SLocalMusicPlayer/LocalMusicPlayer.entitlements Payload/LocalMusicPlayer.app/LocalMusicPlayer
+          ldid -SLocalMusicPlayerWidget/LocalMusicPlayerWidget.entitlements Payload/LocalMusicPlayer.app/PlugIns/LocalMusicPlayerWidget.appex/LocalMusicPlayerWidget
           zip -r LocalMusicPlayer.ipa Payload
           ls -lh LocalMusicPlayer.ipa
 
