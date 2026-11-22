@@ -965,7 +965,7 @@ final class AudioEngine: NSObject, ObservableObject {
                 guard let self else { t.invalidate(); return }
                 guard self.fadeGeneration == generation else { t.invalidate(); return }
                 step += 1
-                self.playerNode.volume = startVolume * (1.0 - Double(step) / Double(steps))
+                self.playerNode.volume = startVolume * Float(1.0 - Double(step) / Double(steps))
                 if step >= steps {
                     t.invalidate()
                     self.fadeTimer = nil
@@ -992,7 +992,7 @@ final class AudioEngine: NSObject, ObservableObject {
                 guard let self else { t.invalidate(); return }
                 guard self.fadeGeneration == generation else { t.invalidate(); return }
                 step += 1
-                self.playerNode.volume = min(1, Double(step) / Double(steps))
+                self.playerNode.volume = min(1, Float(step) / Float(steps))
                 if step >= steps {
                     t.invalidate()
                     self.fadeTimer = nil
