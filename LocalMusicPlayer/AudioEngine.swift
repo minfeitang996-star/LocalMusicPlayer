@@ -90,6 +90,9 @@ final class AudioEngine: NSObject, ObservableObject {
     /// 主 App 与小组件共享的设置域（配合 ldid 注入的 App Group 权限）
     private static let widgetSuiteName = "group.com.localmusicplayer.app"
 
+    /// 网络收音机：锁屏 / 车机远程命令共用一套，靠它的 isActive 判断现在谁在出声
+    weak var radio: RadioEngine?
+
     // MARK: 生命周期
 
     override init() {
@@ -145,6 +148,8 @@ final class AudioEngine: NSObject, ObservableObject {
     }
 
     func resume() {
+        // 本地音频要出声，先把收音机让出来
+        radio?.stopForLocalPlayback()
         guard audioFile != nil else {
             if !queue.isEmpty { load(queue[min(index, queue.count - 1)]) }
             return
@@ -176,6 +181,17 @@ final class AudioEngine: NSObject, ObservableObject {
 
     func togglePlayPause() {
         if isPlaying { pause() } else { resume() }
+    }
+
+    /// 收音机要出声时，把本地播放让出来：立即静音（不做淡出，免得和电台叠在一起）
+    func silenceForRadio() {
+        cancelFade()
+        playerNode.volume = 1
+        if playerNode.isPlaying { playerNode.pause() }
+        isPlaying = false
+        wasPlayingBeforeInterruption = false
+        stopDisplayTimer()
+        savePlaybackState()
     }
 
     func next() {
@@ -531,6 +547,7 @@ final class AudioEngine: NSObject, ObservableObject {
 
     /// 装载一首歌但不播放（停在指定秒数），用于切换文件夹时恢复记忆
     private func prepare(_ track: Track, in list: [Track], position: Double?) {
+        radio?.stopForLocalPlayback()
         queue = list.isEmpty ? [track] : list
         index = queue.firstIndex(of: track) ?? 0
 
@@ -628,6 +645,7 @@ final class AudioEngine: NSObject, ObservableObject {
     // MARK: - 内部加载与调度
 
     private func load(_ track: Track) {
+        radio?.stopForLocalPlayback()
         do {
             attachGraphIfNeeded()
             let file = try AVAudioFile(forReading: track.url)
@@ -818,23 +836,58 @@ final class AudioEngine: NSObject, ObservableObject {
         let center = MPRemoteCommandCenter.shared()
 
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resume() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true {
+                    self.radio?.resume()
+                } else {
+                    self.resume()
+                }
+            }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true {
+                    self.radio?.pause()
+                } else {
+                    self.pause()
+                }
+            }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true {
+                    self.radio?.toggle()
+                } else {
+                    self.togglePlayPause()
+                }
+            }
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.next() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true {
+                    self.radio?.nextStation()
+                } else {
+                    self.next()
+                }
+            }
             return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previous() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true {
+                    self.radio?.previousStation()
+                } else {
+                    self.previous()
+                }
+            }
             return .success
         }
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
@@ -842,19 +895,32 @@ final class AudioEngine: NSObject, ObservableObject {
                 return .commandFailed
             }
             let position = event.positionTime
-            Task { @MainActor in self?.seek(to: position) }
+            Task { @MainActor in
+                guard let self else { return }
+                // 直播流没有进度可拖
+                if self.radio?.isActive == true { return }
+                self.seek(to: position)
+            }
             return .success
         }
 
         // 听书常用：车机和锁屏上的 15 秒快进 / 快退
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: 15)]
         center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skip(by: 15) }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true { return }
+                self.skip(by: 15)
+            }
             return .success
         }
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: 15)]
         center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skip(by: -15) }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.radio?.isActive == true { return }
+                self.skip(by: -15)
+            }
             return .success
         }
     }
@@ -1010,6 +1076,8 @@ final class AudioEngine: NSObject, ObservableObject {
     func publishToWidget() {
         guard let suite = UserDefaults(suiteName: Self.widgetSuiteName) else { return }
         guard let current else {
+            // 收音机在播时别把它的信息擦掉
+            if radio?.isActive == true { return }
             suite.removeObject(forKey: "widgetTitle")
             suite.removeObject(forKey: "widgetSubtitle")
             suite.removeObject(forKey: "widgetPosition")
@@ -1032,5 +1100,521 @@ final class AudioEngine: NSObject, ObservableObject {
             subtitle = "听到 \(Self.timeText(elapsed))"
         }
         suite.set(subtitle, forKey: "widgetSubtitle")
+    }
+}
+
+
+// MARK: - 网络收音机
+
+/// 一个网络电台
+struct RadioStation: Identifiable, Hashable {
+    let name: String
+    let url: String
+    let region: String
+    var custom: Bool = false
+    var id: String { url }
+}
+
+/// 电台清单：内置全国电台 + 用户自己加的台
+enum RadioCatalog {
+
+    /// 列表置顶的常用台
+    static let pinnedNames: [String] = [
+        "中国之声", "经济之声", "音乐之声", "江苏交通广播",
+        "江苏新闻广播", "江苏故事广播", "上海新闻广播", "浙江交通之声"
+    ]
+
+    private static let customKey = "radioCustomStations"
+
+    /// 内置电台（地址都已逐个验证能打开）
+    static let builtin: [RadioStation] = [
+        RadioStation(name: "中国之声", url: "https://ngcdn001.cnr.cn/live/zgzs/index.m3u8", region: "央广"),
+        RadioStation(name: "经济之声", url: "https://ngcdn001.cnr.cn/live/jjzs/index.m3u8", region: "央广"),
+        RadioStation(name: "音乐之声", url: "https://ngcdn001.cnr.cn/live/yyzs/index.m3u8", region: "央广"),
+        RadioStation(name: "文艺之声", url: "https://ngcdn001.cnr.cn/live/wyzs/index.m3u8", region: "央广"),
+        RadioStation(name: "都市之声", url: "https://ngcdn001.cnr.cn/live/dszs/index.m3u8", region: "央广"),
+        RadioStation(name: "乡村之声", url: "https://ngcdn001.cnr.cn/live/xczs/index.m3u8", region: "央广"),
+        RadioStation(name: "北京京津冀之声", url: "https://satellitepull.cnr.cn/live/wxbjcsfwgl/playlist.m3u8", region: "北京"),
+        RadioStation(name: "河北综合广播", url: "https://satellitepull.cnr.cn/live/wxhebzhgb/playlist.m3u8", region: "河北"),
+        RadioStation(name: "河北经济广播", url: "https://satellitepull.cnr.cn/live/wxhebjjgb/playlist.m3u8", region: "河北"),
+        RadioStation(name: "河北交通广播", url: "https://satellitepull.cnr.cn/live/wxhebjtgb/playlist.m3u8", region: "河北"),
+        RadioStation(name: "河北音乐广播", url: "https://satellitepull.cnr.cn/live/wxhebyygb/playlist.m3u8", region: "河北"),
+        RadioStation(name: "河北生活广播", url: "https://satellitepull.cnr.cn/live/wxhebshgb/playlist.m3u8", region: "河北"),
+        RadioStation(name: "河北文艺广播", url: "https://satellitepull.cnr.cn/live/wxhebwygb/playlist.m3u8", region: "河北"),
+        RadioStation(name: "山西综合广播", url: "https://satellitepull.cnr.cn/live/wxssxxwgb/playlist.m3u8", region: "山西"),
+        RadioStation(name: "内蒙古音乐之声", url: "https://satellitepull.cnr.cn/live/wx32nmgyygb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "内蒙古蒙古语广播", url: "https://satellitepull.cnr.cn/live/wx32nmgmygb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "内蒙古绿野之声广播", url: "https://satellitepull.cnr.cn/live/wx32nmglyzs/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "内蒙古新闻综合广播", url: "https://satellitepull.cnr.cn/live/wx32nmghyzhxwgb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "内蒙古交通之声广播", url: "https://satellitepull.cnr.cn/live/wx32nmgjtgb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "内蒙古对外广播", url: "https://satellitepull.cnr.cn/live/wx32nmgdwgb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "呼伦贝尔蒙语广播", url: "https://satellitepull.cnr.cn/live/wx32nmghlbemygb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "呼伦贝尔汉语广播", url: "https://satellitepull.cnr.cn/live/wx32nmghlbehygb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "蒙古语综合广播", url: "https://satellitepull.cnr.cn/live/wx32nmgmyxwgb/playlist.m3u8", region: "内蒙古"),
+        RadioStation(name: "辽宁综合广播", url: "https://satellitepull.cnr.cn/live/wxlnzhgb/playlist.m3u8", region: "辽宁"),
+        RadioStation(name: "辽宁交通广播", url: "https://satellitepull.cnr.cn/live/wxlnjtgb/playlist.m3u8", region: "辽宁"),
+        RadioStation(name: "辽宁经济广播", url: "https://satellitepull.cnr.cn/live/wxlnjjtb/playlist.m3u8", region: "辽宁"),
+        RadioStation(name: "辽宁乡村广播", url: "https://satellitepull.cnr.cn/live/wxlnxcgb/playlist.m3u8", region: "辽宁"),
+        RadioStation(name: "辽宁文艺广播", url: "https://satellitepull.cnr.cn/live/wxlnwygb/playlist.m3u8", region: "辽宁"),
+        RadioStation(name: "吉林新闻综合广播", url: "https://satellitepull.cnr.cn/live/wxjlxwzhgb/playlist.m3u8", region: "吉林"),
+        RadioStation(name: "吉林乡村广播", url: "https://satellitepull.cnr.cn/live/wxjlxcgb/playlist.m3u8", region: "吉林"),
+        RadioStation(name: "吉林交通广播", url: "https://satellitepull.cnr.cn/live/wxjljtgb/playlist.m3u8", region: "吉林"),
+        RadioStation(name: "吉林经济广播", url: "https://satellitepull.cnr.cn/live/wxjljjgb/playlist.m3u8", region: "吉林"),
+        RadioStation(name: "延边新闻广播", url: "https://satellitepull.cnr.cn/live/wxybxwgb/playlist.m3u8", region: "吉林"),
+        RadioStation(name: "延边文艺生活广播", url: "https://satellitepull.cnr.cn/live/wxybwyshgb/playlist.m3u8", region: "吉林"),
+        RadioStation(name: "黑龙江新闻广播", url: "https://satellitepull.cnr.cn/live/wx32hljxwgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江女性广播", url: "https://satellitepull.cnr.cn/live/wx32hljnxgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江音乐广播", url: "https://satellitepull.cnr.cn/live/wx32hljyygb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江高校广播", url: "https://satellitepull.cnr.cn/live/wx32hljgxgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江朝语广播", url: "https://satellitepull.cnr.cn/live/wx32hljcygb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江爱家频道广播", url: "https://satellitepull.cnr.cn/live/wx32hljajgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江私家车频道广播", url: "https://satellitepull.cnr.cn/live/wx32hljsjcgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江乡村广播", url: "https://satellitepull.cnr.cn/live/wx32hljxcgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "黑龙江交通广播", url: "https://satellitepull.cnr.cn/live/wx32hljjtgb/playlist.m3u8", region: "黑龙江"),
+        RadioStation(name: "上海东方广播电台", url: "https://satellitepull.cnr.cn/live/wx32dfgbdt/playlist.m3u8", region: "上海"),
+        RadioStation(name: "上海新闻广播", url: "https://satellitepull.cnr.cn/live/wx32shrmgb/playlist.m3u8", region: "上海"),
+        RadioStation(name: "江苏新闻综合广播", url: "https://satellitepull.cnr.cn/live/wx32jsxwzhgb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏新闻广播", url: "https://satellitepull.cnr.cn/live/wx32jsxwgb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏经典流行音乐", url: "https://satellitepull.cnr.cn/live/wx32jsjdlxyy/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏音乐广播", url: "https://satellitepull.cnr.cn/live/wx32jsyygb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏文艺广播", url: "https://satellitepull.cnr.cn/live/wx32jswygb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏金陵之声", url: "https://satellitepull.cnr.cn/live/wx32jsqctp/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏交通广播", url: "https://satellitepull.cnr.cn/live/wx32jsjtgb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏财经广播", url: "https://satellitepull.cnr.cn/live/wx32jscjgb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏健康广播", url: "https://satellitepull.cnr.cn/live/wx32jsjkgb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "江苏故事广播", url: "https://satellitepull.cnr.cn/live/wx32jsgsgb/playlist.m3u8", region: "江苏"),
+        RadioStation(name: "浙江交通之声", url: "https://satellitepull.cnr.cn/live/wxzjjtgb/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "浙江女主播电台", url: "https://satellitepull.cnr.cn/live/wxzj1045/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "浙江之声", url: "https://satellitepull.cnr.cn/live/wxzjzs/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "浙江民生996", url: "https://satellitepull.cnr.cn/live/wxzjmsgb/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "浙江经济广播", url: "https://satellitepull.cnr.cn/live/wxzjjjgb/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "浙江城市之声", url: "https://satellitepull.cnr.cn/live/wxzjcszs/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "浙江悦动之音", url: "https://satellitepull.cnr.cn/live/wxzj968/playlist.m3u8", region: "浙江"),
+        RadioStation(name: "安徽新闻广播", url: "https://satellitepull.cnr.cn/live/wxahxxgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽经济广播", url: "https://satellitepull.cnr.cn/live/wxahjjgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽音乐广播", url: "https://satellitepull.cnr.cn/live/wxahyygb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽生活广播", url: "https://satellitepull.cnr.cn/live/wxahshgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽交通广播", url: "https://satellitepull.cnr.cn/live/wxahjtgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽农村广播", url: "https://satellitepull.cnr.cn/live/wxahncgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽小说评书广播", url: "https://satellitepull.cnr.cn/live/wxahxspsgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽戏曲广播", url: "https://satellitepull.cnr.cn/live/wxahxqgb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "安徽旅游广播", url: "https://satellitepull.cnr.cn/live/wxahlygb/playlist.m3u8", region: "安徽"),
+        RadioStation(name: "福建交通广播", url: "https://satellitepull.cnr.cn/live/wx32fjdnjtgb/playlist.m3u8", region: "福建"),
+        RadioStation(name: "福建经济电台961", url: "https://satellitepull.cnr.cn/live/wx32fjdnjjgb/playlist.m3u8", region: "福建"),
+        RadioStation(name: "福建新闻广播", url: "https://satellitepull.cnr.cn/live/wx32fjxwgb/playlist.m3u8", region: "福建"),
+        RadioStation(name: "福建都市广播", url: "https://satellitepull.cnr.cn/live/wx32fjdndsgb/playlist.m3u8", region: "福建"),
+        RadioStation(name: "福建东南广播", url: "https://satellitepull.cnr.cn/live/wx32fjdngb/playlist.m3u8", region: "福建"),
+        RadioStation(name: "江西新闻广播", url: "https://satellitepull.cnr.cn/live/wx32jiangxxwgb/playlist.m3u8", region: "江西"),
+        RadioStation(name: "江西交通广播", url: "https://satellitepull.cnr.cn/live/wx32jiangxjtgb/playlist.m3u8", region: "江西"),
+        RadioStation(name: "江西音乐广播", url: "https://satellitepull.cnr.cn/live/wx32jiangxyygb/playlist.m3u8", region: "江西"),
+        RadioStation(name: "山东交通广播", url: "https://satellitepull.cnr.cn/live/wxsdjtgb/playlist.m3u8", region: "山东"),
+        RadioStation(name: "山东体育休闲广播", url: "https://satellitepull.cnr.cn/live/wxsdtyxxgb/playlist.m3u8", region: "山东"),
+        RadioStation(name: "山东乡村广播", url: "https://satellitepull.cnr.cn/live/wxsdxcgb/playlist.m3u8", region: "山东"),
+        RadioStation(name: "山东经济广播", url: "https://satellitepull.cnr.cn/live/wxsdjjgb/playlist.m3u8", region: "山东"),
+        RadioStation(name: "山东文艺广播", url: "https://satellitepull.cnr.cn/live/wxsdwyssgb/playlist.m3u8", region: "山东"),
+        RadioStation(name: "山东音乐广播", url: "https://satellitepull.cnr.cn/live/wxsdyygb/playlist.m3u8", region: "山东"),
+        RadioStation(name: "河南新闻广播", url: "https://satellitepull.cnr.cn/live/wxhnxwgb/playlist.m3u8", region: "河南"),
+        RadioStation(name: "河南戏曲广播", url: "https://satellitepull.cnr.cn/live/wxhnxqgb/playlist.m3u8", region: "河南"),
+        RadioStation(name: "河南农村广播", url: "https://satellitepull.cnr.cn/live/wxhnncgb/playlist.m3u8", region: "河南"),
+        RadioStation(name: "河南旅游广播", url: "https://satellitepull.cnr.cn/live/wxhnlygb/playlist.m3u8", region: "河南"),
+        RadioStation(name: "河南经济广播", url: "https://satellitepull.cnr.cn/live/wxhnjjgb/playlist.m3u8", region: "河南"),
+        RadioStation(name: "河南信息广播", url: "https://satellitepull.cnr.cn/live/wxhnxxgb/playlist.m3u8", region: "河南"),
+        RadioStation(name: "湖北之声", url: "https://satellitepull.cnr.cn/live/wx32hubzsgb/playlist.m3u8", region: "湖北"),
+        RadioStation(name: "湖北经典音乐", url: "https://satellitepull.cnr.cn/live/wx32hubyygb/playlist.m3u8", region: "湖北"),
+        RadioStation(name: "湖北经济广播", url: "https://satellitepull.cnr.cn/live/wx32hubjjgb/playlist.m3u8", region: "湖北"),
+        RadioStation(name: "湖南新闻频道", url: "https://satellitepull.cnr.cn/live/wx32hunxwgb/playlist.m3u8", region: "湖南"),
+        RadioStation(name: "湖南电台潇湘之声", url: "https://satellitepull.cnr.cn/live/wx32hunyygb/playlist.m3u8", region: "湖南"),
+        RadioStation(name: "广东新闻广播", url: "https://satellitepull.cnr.cn/live/wxgdxwgb/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东股市广播", url: "https://satellitepull.cnr.cn/live/wxgdgsgb/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东音乐之声", url: "https://satellitepull.cnr.cn/live/wxgdyyzs/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东文体广播", url: "https://satellitepull.cnr.cn/live/wxgdwtgb/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东城市之声", url: "https://satellitepull.cnr.cn/live/wxgdcszs/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东南粤之声", url: "https://satellitepull.cnr.cn/live/wxnyzs/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东珠江经济台", url: "https://satellitepull.cnr.cn/live/wxgdzjjjt/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东南方生活广播", url: "https://satellitepull.cnr.cn/live/wxgdnfshgb/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广东羊城交通广播", url: "https://satellitepull.cnr.cn/live/wxgdycjtt/playlist.m3u8", region: "广东"),
+        RadioStation(name: "深圳交通频率", url: "https://satellitepull.cnr.cn/live/wxszjjpl/playlist.m3u8", region: "广东"),
+        RadioStation(name: "深圳私家车广播", url: "https://satellitepull.cnr.cn/live/wxszsjcgb/playlist.m3u8", region: "广东"),
+        RadioStation(name: "深圳飞扬971", url: "https://satellitepull.cnr.cn/live/wxszfy971/playlist.m3u8", region: "广东"),
+        RadioStation(name: "广西人民广播", url: "https://satellitepull.cnr.cn/live/wx32gxrmgb/playlist.m3u8", region: "广西"),
+        RadioStation(name: "广西经济广播", url: "https://satellitepull.cnr.cn/live/wx32gxjjgb/playlist.m3u8", region: "广西"),
+        RadioStation(name: "广西教育生活广播", url: "https://satellitepull.cnr.cn/live/wx32gbjyshgb/playlist.m3u8", region: "广西"),
+        RadioStation(name: "广西文艺广播", url: "https://satellitepull.cnr.cn/live/wx32gxwygb/playlist.m3u8", region: "广西"),
+        RadioStation(name: "广西交通广播", url: "https://satellitepull.cnr.cn/live/wx32gxjtgb/playlist.m3u8", region: "广西"),
+        RadioStation(name: "广西对外广播", url: "https://satellitepull.cnr.cn/live/wx32gxdwgb/playlist.m3u8", region: "广西"),
+        RadioStation(name: "海南音乐广播", url: "https://satellitepull.cnr.cn/live/wxhainyygb/playlist.m3u8", region: "海南"),
+        RadioStation(name: "海南交通广播", url: "https://satellitepull.cnr.cn/live/wxhainjtgb/playlist.m3u8", region: "海南"),
+        RadioStation(name: "海南新闻广播", url: "https://satellitepull.cnr.cn/live/wxhainxwgb/playlist.m3u8", region: "海南"),
+        RadioStation(name: "重庆音乐广播", url: "https://satellitepull.cnr.cn/live/wxcqyygb/playlist.m3u8", region: "重庆"),
+        RadioStation(name: "重庆文艺广播", url: "https://satellitepull.cnr.cn/live/wxcqwygb/playlist.m3u8", region: "重庆"),
+        RadioStation(name: "重庆经济广播", url: "https://satellitepull.cnr.cn/live/wxcqjjgb/playlist.m3u8", region: "重庆"),
+        RadioStation(name: "重庆新闻广播", url: "https://satellitepull.cnr.cn/live/wxcqxwgb/playlist.m3u8", region: "重庆"),
+        RadioStation(name: "重庆都市广播", url: "https://satellitepull.cnr.cn/live/wxcqdsgb/playlist.m3u8", region: "重庆"),
+        RadioStation(name: "四川交通广播", url: "https://satellitepull.cnr.cn/live/wxscjtgb/playlist.m3u8", region: "四川"),
+        RadioStation(name: "四川民族频率", url: "https://satellitepull.cnr.cn/live/wxscmzgb/playlist.m3u8", region: "四川"),
+        RadioStation(name: "四川综合广播", url: "https://satellitepull.cnr.cn/live/wxsczhgb/playlist.m3u8", region: "四川"),
+        RadioStation(name: "贵州综合广播", url: "https://satellitepull.cnr.cn/live/wx32gzwxwzhgb/playlist.m3u8", region: "贵州"),
+        RadioStation(name: "贵州经济广播", url: "https://satellitepull.cnr.cn/live/wx32gzjjgb/playlist.m3u8", region: "贵州"),
+        RadioStation(name: "贵州音乐广播", url: "https://satellitepull.cnr.cn/live/wx32gzyygb/playlist.m3u8", region: "贵州"),
+        RadioStation(name: "贵州旅游广播", url: "https://satellitepull.cnr.cn/live/wx32gzlygb/playlist.m3u8", region: "贵州"),
+        RadioStation(name: "贵州故事广播", url: "https://satellitepull.cnr.cn/live/wx32gzgsgb/playlist.m3u8", region: "贵州"),
+        RadioStation(name: "贵州都市广播", url: "https://satellitepull.cnr.cn/live/wx32gzqcgb/playlist.m3u8", region: "贵州"),
+        RadioStation(name: "云南交通广播", url: "https://satellitepull.cnr.cn/live/wxynjtgb/playlist.m3u8", region: "云南"),
+        RadioStation(name: "云南音乐广播", url: "https://satellitepull.cnr.cn/live/wxynyygb/playlist.m3u8", region: "云南"),
+        RadioStation(name: "云南新闻广播", url: "https://satellitepull.cnr.cn/live/wxynxwgb/playlist.m3u8", region: "云南"),
+        RadioStation(name: "云南经济广播", url: "https://satellitepull.cnr.cn/live/wxynjjgb/playlist.m3u8", region: "云南"),
+        RadioStation(name: "云南民族广播", url: "https://satellitepull.cnr.cn/live/wxynmzgb/playlist.m3u8", region: "云南"),
+        RadioStation(name: "西藏藏语广播", url: "https://satellitepull.cnr.cn/live/wxxzzygb/playlist.m3u8", region: "西藏"),
+        RadioStation(name: "西藏汉语广播", url: "https://satellitepull.cnr.cn/live/wxxzhygb/playlist.m3u8", region: "西藏"),
+        RadioStation(name: "西藏对外交通广播", url: "https://satellitepull.cnr.cn/live/wxxzdwjtgb/playlist.m3u8", region: "西藏"),
+        RadioStation(name: "西藏藏语康巴方言", url: "https://satellitepull.cnr.cn/live/wxxzzykbfy/playlist.m3u8", region: "西藏"),
+        RadioStation(name: "西藏都市生活广播", url: "https://satellitepull.cnr.cn/live/wxxzdsshgb/playlist.m3u8", region: "西藏"),
+        RadioStation(name: "陕西音乐广播", url: "https://satellitepull.cnr.cn/live/wxsxxyygb/playlist.m3u8", region: "陕西"),
+        RadioStation(name: "陕西交通广播", url: "https://satellitepull.cnr.cn/live/wxsxxjtgb/playlist.m3u8", region: "陕西"),
+        RadioStation(name: "陕西农村广播", url: "https://satellitepull.cnr.cn/live/wxsxxncgb/playlist.m3u8", region: "陕西"),
+        RadioStation(name: "陕西青春广播", url: "https://satellitepull.cnr.cn/live/wxsxxqcgb/playlist.m3u8", region: "陕西"),
+        RadioStation(name: "陕西新闻广播", url: "https://satellitepull.cnr.cn/live/wxsxxxwgb/playlist.m3u8", region: "陕西"),
+        RadioStation(name: "陕西经济广播", url: "https://satellitepull.cnr.cn/live/wxsxxjjgb/playlist.m3u8", region: "陕西"),
+        RadioStation(name: "甘肃新闻综合广播", url: "https://satellitepull.cnr.cn/live/wxgsxwzhgb/playlist.m3u8", region: "甘肃"),
+        RadioStation(name: "甘肃农村广播", url: "https://satellitepull.cnr.cn/live/wxgsncgb/playlist.m3u8", region: "甘肃"),
+        RadioStation(name: "甘肃交通广播", url: "https://satellitepull.cnr.cn/live/wxgsjtgb/playlist.m3u8", region: "甘肃"),
+        RadioStation(name: "甘肃都市调频", url: "https://satellitepull.cnr.cn/live/wxgsdstb/playlist.m3u8", region: "甘肃"),
+        RadioStation(name: "甘肃青春调频", url: "https://satellitepull.cnr.cn/live/wxgsqcgb/playlist.m3u8", region: "甘肃"),
+        RadioStation(name: "甘肃黄河之声", url: "https://satellitepull.cnr.cn/live/wxgshhzs/playlist.m3u8", region: "甘肃"),
+        RadioStation(name: "青海交通音乐广播", url: "https://satellitepull.cnr.cn/live/wx32qhjtyygb/playlist.m3u8", region: "青海"),
+        RadioStation(name: "青海广播电视台经济广播", url: "https://satellitepull.cnr.cn/live/wx32qhjjgb/playlist.m3u8", region: "青海"),
+        RadioStation(name: "青海新闻综合广播 青海之声", url: "https://satellitepull.cnr.cn/live/wx32qhwxzhgb/playlist.m3u8", region: "青海"),
+        RadioStation(name: "青海藏语广播", url: "https://satellitepull.cnr.cn/live/wx32qhzygb/playlist.m3u8", region: "青海"),
+        RadioStation(name: "宁夏新闻广播", url: "https://satellitepull.cnr.cn/live/wxnxxwgb/playlist.m3u8", region: "宁夏"),
+        RadioStation(name: "宁夏音乐广播", url: "https://satellitepull.cnr.cn/live/wxnxyygb/playlist.m3u8", region: "宁夏"),
+        RadioStation(name: "新疆新闻广播", url: "https://satellitepull.cnr.cn/live/wxxjxwgb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆交通广播", url: "https://satellitepull.cnr.cn/live/wxxjjtgb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆文化旅游广播", url: "https://satellitepull.cnr.cn/live/wxxjsjcgb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆维语综合广播", url: "https://satellitepull.cnr.cn/live/wxxjwyzhgb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆维吾尔语交通文艺广播", url: "https://satellitepull.cnr.cn/live/wxxjwyjtwygb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆蒙语广播", url: "https://satellitepull.cnr.cn/live/wxxjmygb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆哈语广播", url: "https://satellitepull.cnr.cn/live/wxxjhygb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆柯尔克孜语广播", url: "https://satellitepull.cnr.cn/live/wxxjkygb/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆兵团综合广播", url: "https://satellitepull.cnr.cn/live/wxbtzs/playlist.m3u8", region: "新疆"),
+        RadioStation(name: "新疆绿色广播", url: "https://satellitepull.cnr.cn/live/wxxjlsgb/playlist.m3u8", region: "新疆"),
+    ]
+
+    /// 置顶的常用台（按名字取）
+    static func pinnedStations() -> [RadioStation] {
+        pinnedNames.compactMap { name in builtin.first { $0.name == name } }
+    }
+
+    /// 用户自己加的台
+    static func customStations() -> [RadioStation] {
+        guard let raw = UserDefaults.standard.array(forKey: customKey) as? [[String: Any]] else { return [] }
+        return raw.compactMap { item in
+            guard let name = item["name"] as? String,
+                  let url = item["url"] as? String,
+                  !url.isEmpty else { return nil }
+            return RadioStation(name: name, url: url, region: "我的电台", custom: true)
+        }
+    }
+
+    static func allStations() -> [RadioStation] {
+        builtin + customStations()
+    }
+
+    /// 添加自定义台；返回空字符串表示成功，否则是错误提示
+    static func addCustom(name: String, url: String) -> String {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanURL.isEmpty else { return "地址不能空，贴个 m3u8 或 mp3 直链" }
+        let lower = cleanURL.lowercased()
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+            cleanURL = "https://" + cleanURL
+        }
+        guard let parsed = URL(string: cleanURL), parsed.host != nil else {
+            return "这个地址看起来不完整"
+        }
+        if cleanName.isEmpty {
+            return addCustom(name: "我加的台", url: cleanURL)
+        }
+        var list = UserDefaults.standard.array(forKey: customKey) as? [[String: Any]] ?? []
+        if list.contains(where: { ($0["url"] as? String) == cleanURL }) {
+            return "这个地址已经加过了"
+        }
+        if builtin.contains(where: { $0.url == cleanURL }) {
+            return "这个台本来就在列表里"
+        }
+        list.append(["name": cleanName, "url": cleanURL])
+        UserDefaults.standard.set(list, forKey: customKey)
+        return ""
+    }
+
+    static func deleteCustom(url: String) {
+        var list = UserDefaults.standard.array(forKey: customKey) as? [[String: Any]] ?? []
+        list.removeAll { ($0["url"] as? String) == url }
+        UserDefaults.standard.set(list, forKey: customKey)
+    }
+}
+
+/// 收音机播放核心：AVPlayer 拉直播流，和本地播放互斥
+@MainActor
+final class RadioEngine: NSObject, ObservableObject {
+
+    @Published private(set) var station: RadioStation?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isBuffering = false
+    /// 现在是不是收音机在出声（锁屏 / 车机命令归它管）
+    @Published private(set) var isActive = false
+    @Published var errorText: String?
+
+    /// 本地播放器：收音机出声时把它静音
+    weak var audio: AudioEngine?
+    /// 当前列表，锁屏 / 车机的「上一个下一个」靠它换台
+    var stationList: [RadioStation] = []
+
+    private let player = AVPlayer()
+    private var itemObs: NSKeyValueObservation?
+    private var timeControlObs: NSKeyValueObservation?
+    private var observers: [NSObjectProtocol] = []
+    private var wasPlayingBeforeInterruption = false
+
+    private static let widgetSuiteName = "group.com.localmusicplayer.app"
+    private static let lastStationKey = "radioLastStationURL"
+
+    override init() {
+        super.init()
+        player.volume = 1
+        player.automaticallyWaitsToMinimizeStalling = true
+        timeControlObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] aPlayer, _ in
+            let status = aPlayer.timeControlStatus
+            Task { @MainActor in
+                guard let self, self.isActive else { return }
+                self.isPlaying = (status == .playing)
+                self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
+                self.updateNowPlaying()
+                self.publishToWidget()
+            }
+        }
+        observeSessionEvents()
+    }
+
+    // MARK: 播放控制
+
+    func play(_ station: RadioStation) {
+        guard let url = URL(string: station.url) else {
+            errorText = "这个台地址不对：\(station.url)"
+            return
+        }
+
+        audio?.silenceForRadio()
+        self.station = station
+        errorText = nil
+        isActive = true
+        UserDefaults.standard.set(station.url, forKey: Self.lastStationKey)
+
+        let stationName = station.name
+        let item = AVPlayerItem(url: url)
+
+        itemObs?.invalidate()
+        itemObs = item.observe(\.status, options: [.new, .initial]) { [weak self] anItem, _ in
+            let status = anItem.status
+            let reason = anItem.error?.localizedDescription
+            Task { @MainActor in
+                guard let self else { return }
+                switch status {
+                case .readyToPlay:
+                    self.errorText = nil
+                case .failed:
+                    self.isPlaying = false
+                    self.isBuffering = false
+                    self.isActive = false
+                    self.errorText = "「\(stationName)」播不了：\(reason ?? "网络断了或这台暂时没信号")"
+                default:
+                    break
+                }
+                self.updateNowPlaying()
+                self.publishToWidget()
+            }
+        }
+
+        player.replaceCurrentItem(with: item)
+        activateSession()
+        player.play()
+        isBuffering = true
+        updateNowPlaying()
+        publishToWidget()
+    }
+
+    func resume() {
+        guard let station else {
+            if let last = Self.lastStation() {
+                play(last)
+            }
+            return
+        }
+        if player.currentItem == nil {
+            play(station)
+            return
+        }
+        audio?.silenceForRadio()
+        isActive = true
+        activateSession()
+        player.play()
+        isBuffering = true
+        updateNowPlaying()
+        publishToWidget()
+    }
+
+    func pause() {
+        guard isActive else { return }
+        player.pause()
+        isPlaying = false
+        isBuffering = false
+        updateNowPlaying()
+        publishToWidget()
+    }
+
+    func toggle() {
+        if isPlaying || isBuffering { pause() } else { resume() }
+    }
+
+    /// 让位给本地播放：停掉电台但记住它，下次点一下还能接着听
+    func stopForLocalPlayback() {
+        guard isActive || station != nil else { return }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        itemObs?.invalidate()
+        itemObs = nil
+        isPlaying = false
+        isBuffering = false
+        isActive = false
+    }
+
+    /// 彻底关掉收音机
+    func shutdown() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        itemObs?.invalidate()
+        itemObs = nil
+        isPlaying = false
+        isBuffering = false
+        isActive = false
+        if audio?.isPlaying != true {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            clearWidgetInfo()
+        }
+    }
+
+    func nextStation() {
+        let list = stationList.isEmpty ? RadioCatalog.pinnedStations() : stationList
+        guard !list.isEmpty else { return }
+        let currentIndex = list.firstIndex { $0.id == station?.id } ?? -1
+        play(list[(currentIndex + 1) % list.count])
+    }
+
+    func previousStation() {
+        let list = stationList.isEmpty ? RadioCatalog.pinnedStations() : stationList
+        guard !list.isEmpty else { return }
+        let currentIndex = list.firstIndex { $0.id == station?.id } ?? 0
+        play(list[(currentIndex - 1 + list.count) % list.count])
+    }
+
+    /// 冷启动时把上次听的台显示出来（不出声）
+    func restoreLastStation() {
+        guard station == nil else { return }
+        station = Self.lastStation()
+    }
+
+    // MARK: 内部
+
+    private static func lastStation() -> RadioStation? {
+        guard let url = UserDefaults.standard.string(forKey: lastStationKey) else { return nil }
+        return RadioCatalog.allStations().first { $0.url == url }
+    }
+
+    private func activateSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+    }
+
+    private func updateNowPlaying() {
+        guard isActive, let station else { return }
+        var info: [String: Any] = [:]
+        info[MPMediaItemPropertyTitle] = station.name
+        info[MPMediaItemPropertyArtist] = "网络电台 · \(station.region)"
+        info[MPMediaItemPropertyPlaybackDuration] = 0
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0
+        info[MPNowPlayingInfoPropertyIsLiveStream] = true
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func publishToWidget() {
+        guard isActive, let station, let suite = UserDefaults(suiteName: Self.widgetSuiteName) else { return }
+        suite.set(station.name, forKey: "widgetTitle")
+        suite.set(isPlaying ? "网络电台 · 直播中" : "网络电台 · 已暂停", forKey: "widgetSubtitle")
+        suite.set(0, forKey: "widgetPosition")
+        suite.set(0, forKey: "widgetDuration")
+        suite.set(isPlaying, forKey: "widgetPlaying")
+        suite.set(Date().timeIntervalSince1970, forKey: "widgetUpdated")
+    }
+
+    private func clearWidgetInfo() {
+        guard let suite = UserDefaults(suiteName: Self.widgetSuiteName) else { return }
+        suite.removeObject(forKey: "widgetTitle")
+        suite.removeObject(forKey: "widgetSubtitle")
+        suite.removeObject(forKey: "widgetPosition")
+        suite.removeObject(forKey: "widgetDuration")
+        suite.removeObject(forKey: "widgetPlaying")
+        suite.removeObject(forKey: "widgetUpdated")
+    }
+
+    /// 来电 / 拔耳机时收音机也要配合
+    private func observeSessionEvents() {
+        let center = NotificationCenter.default
+
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            Task { @MainActor in
+                guard let self, self.isActive else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.player.pause()
+                    self.isPlaying = false
+                    self.isBuffering = false
+                    self.updateNowPlaying()
+                case .ended:
+                    guard self.wasPlayingBeforeInterruption else { return }
+                    self.wasPlayingBeforeInterruption = false
+                    self.activateSession()
+                    self.player.play()
+                    self.isBuffering = true
+                    self.updateNowPlaying()
+                @unknown default:
+                    break
+                }
+            }
+        })
+
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+            if reason == .oldDeviceUnavailable {
+                Task { @MainActor in
+                    guard let self, self.isActive, self.isPlaying else { return }
+                    self.pause()
+                }
+            }
+        })
     }
 }

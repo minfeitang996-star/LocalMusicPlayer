@@ -5,12 +5,14 @@ import CarPlay
 enum AppContext {
     static weak var library: MusicLibrary?
     static weak var engine: AudioEngine?
+    static weak var radio: RadioEngine?
 }
 
 @main
 struct LocalMusicPlayerApp: App {
     @StateObject private var library = MusicLibrary()
     @StateObject private var engine = AudioEngine()
+    @StateObject private var radio = RadioEngine()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -18,10 +20,14 @@ struct LocalMusicPlayerApp: App {
             LibraryView()
                 .environmentObject(library)
                 .environmentObject(engine)
+                .environmentObject(radio)
                 .preferredColorScheme(.dark)
                 .onAppear {
                     AppContext.library = library
                     AppContext.engine = engine
+                    AppContext.radio = radio
+                    radio.audio = engine
+                    engine.radio = radio
                 }
                 .onOpenURL { url in
                     if url.isFileURL {
@@ -29,8 +35,12 @@ struct LocalMusicPlayerApp: App {
                         // tangminfei:// 是桌面小组件的链接，别当成文件去读
                         library.importFiles([url])
                     } else if url.scheme == "tangminfei" {
-                        // 桌面小组件点进来：直接接着播
-                        engine.resume()
+                        // 桌面小组件点进来：收音机在播就切播放/暂停，否则接着播本地
+                        if radio.isActive {
+                            radio.toggle()
+                        } else {
+                            engine.resume()
+                        }
                     }
                 }
                 .onChange(of: scenePhase) { newPhase in
@@ -80,6 +90,31 @@ final class CarPlaySceneDelegate: UIResponder, @preconcurrency CPTemplateApplica
 
     private func buildRootSections() -> [CPListSection] {
         var sections: [CPListSection] = []
+
+        // 车机上的网络电台：常用台直接点
+        if let radio = AppContext.radio {
+            let stations = RadioCatalog.pinnedStations()
+            if !stations.isEmpty {
+                let items = stations.map { station -> CPListItem in
+                    let item = CPListItem(text: station.name, detailText: "网络电台 · \(station.region)")
+                    if radio.station?.id == station.id {
+                        item.isPlaying = radio.isActive && radio.isPlaying
+                    }
+                    item.handler = { [weak self] _, completion in
+                        Task { @MainActor in
+                            radio.stationList = stations
+                            radio.play(station)
+                            self?.interfaceController?.pushTemplate(CPNowPlayingTemplate.shared,
+                                                                    animated: true,
+                                                                    completion: nil)
+                            completion()
+                        }
+                    }
+                    return item
+                }
+                sections.append(CPListSection(items: items, header: "网络电台", sectionIndexTitle: nil))
+            }
+        }
 
         if let engine = AppContext.engine {
             let memories = engine.allScopeMemories().prefix(5)

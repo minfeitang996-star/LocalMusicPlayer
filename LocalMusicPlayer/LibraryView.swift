@@ -4,10 +4,12 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var library: MusicLibrary
     @EnvironmentObject private var engine: AudioEngine
+    @EnvironmentObject private var radio: RadioEngine
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showImporter = false
     @State private var showPlayer = false
+    @State private var showRadio = false
     @State private var showFavoriteOnly = false
     @State private var showRecentOnly = false
     @State private var searchText = ""
@@ -50,6 +52,7 @@ struct LibraryView: View {
                     searchBar
                     toolRow
                     resumeEntry
+                    radioEntry
                     if !library.folders.isEmpty {
                         folderBar
                     }
@@ -60,6 +63,8 @@ struct LibraryView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if selectMode {
                     selectionBar
+                } else if radio.isActive {
+                    RadioMiniBar(openList: { showRadio = true })
                 } else if engine.current != nil {
                     MiniPlayerBar(openPlayer: { showPlayer = true })
                 }
@@ -128,6 +133,10 @@ struct LibraryView: View {
                     .environmentObject(engine)
                     .environmentObject(library)
             }
+            .sheet(isPresented: $showRadio) {
+                RadioSheetView()
+                    .environmentObject(radio)
+            }
             .alert("导入结果", isPresented: Binding(
                 get: { library.importMessage != nil },
                 set: { newValue in if !newValue { library.importMessage = nil } }
@@ -154,9 +163,11 @@ struct LibraryView: View {
                 }
             }
             .onOpenURL { url in
-                // 从桌面小组件点进来：接着上次的位置继续听
+                // 从桌面小组件点进来：收音机在播就切播放/暂停，否则接着上次的位置听
                 guard url.scheme == "tangminfei" else { return }
-                if engine.current == nil {
+                if radio.isActive {
+                    radio.toggle()
+                } else if engine.current == nil {
                     engine.restore(from: library.tracks)
                 } else if !engine.isPlaying {
                     engine.togglePlayPause()
@@ -165,6 +176,7 @@ struct LibraryView: View {
             .onAppear {
                 // 接着上次的歌曲和进度继续播
                 engine.restore(from: library.tracks)
+                radio.restoreLastStation()
             }
             .onReceive(NotificationCenter.default.publisher(for: .playerThemeChanged)) { _ in
                 theme = ThemeStore.current
@@ -505,6 +517,45 @@ struct LibraryView: View {
         return (scope as NSString).lastPathComponent
     }
 
+    // MARK: 网络收音机入口
+
+    private var radioEntry: some View {
+        Button {
+            showRadio = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: radio.isActive ? "dot.radiowaves.left.and.right" : "radio")
+                    .foregroundStyle(radio.isActive ? AppTheme.accent : Color.white)
+                Text("网络收音机")
+                Spacer(minLength: 8)
+                Text(radioEntrySubtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var radioEntrySubtitle: String {
+        guard let station = radio.station else {
+            return "全国 \(RadioCatalog.builtin.count) 个台"
+        }
+        if radio.isBuffering { return "\(station.name) 缓冲中" }
+        if radio.isPlaying { return "正在播 \(station.name)" }
+        return "上次听 \(station.name)"
+    }
+
     @ViewBuilder
     private var memoryBar: some View {
         if let folder = selectedFolder, let memory = engine.folderMemory(folder: folder) {
@@ -559,7 +610,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.13（CarPlay/淡入淡出/小组件进度）")
+                Text("糖敏飞 v3.14（网络收音机 + 全国电台）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -954,7 +1005,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.13")
+                Text("当前版本 v3.14")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -1091,6 +1142,331 @@ struct ResumeCenterView: View {
                     Button("完成") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+
+// MARK: - 收音机迷你条
+
+struct RadioMiniBar: View {
+    @EnvironmentObject private var radio: RadioEngine
+    let openList: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(red: 0.18, green: 0.42, blue: 0.62),
+                                                     Color(red: 0.08, green: 0.16, blue: 0.34)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(radio.station?.name ?? "网络收音机")
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: openList)
+
+                Button {
+                    radio.toggle()
+                } label: {
+                    Image(systemName: radio.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20))
+                        .frame(width: 40, height: 40)
+                }
+                .tint(.white)
+
+                Button {
+                    openList()
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 18))
+                        .frame(width: 38, height: 40)
+                }
+                .tint(.white.opacity(0.85))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(Color(red: 0.07, green: 0.07, blue: 0.10))
+        .overlay(alignment: .top) {
+            Divider().opacity(0.4)
+        }
+    }
+
+    private var subtitle: String {
+        if radio.isBuffering { return "正在缓冲…" }
+        if let error = radio.errorText, !error.isEmpty { return error }
+        let region = radio.station?.region ?? ""
+        return radio.isPlaying ? "直播中 · \(region)" : "已暂停 · \(region)"
+    }
+}
+
+// MARK: - 电台列表
+
+struct RadioSheetView: View {
+    @EnvironmentObject private var radio: RadioEngine
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var search = ""
+    @State private var newName = ""
+    @State private var newURL = ""
+    @State private var hint = ""
+    @State private var customStations: [RadioStation] = []
+
+    private let regionOrder = ["央广", "江苏", "上海", "浙江", "安徽", "山东", "河南",
+                               "北京", "广东", "福建", "江西", "河北", "山西", "内蒙古",
+                               "辽宁", "吉林", "黑龙江", "湖北", "湖南", "广西", "海南",
+                               "重庆", "四川", "贵州", "云南", "西藏", "陕西", "甘肃",
+                               "青海", "宁夏", "新疆", "其他"]
+
+    private struct StationGroup: Identifiable {
+        let title: String
+        let items: [RadioStation]
+        var id: String { title }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                nowPlayingSection
+                addSection
+                if !hint.isEmpty {
+                    Section {
+                        Text(hint)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.items) { station in
+                            stationRow(station)
+                        }
+                    } header: {
+                        Text(group.title)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.06, green: 0.06, blue: 0.09))
+            .searchable(text: $search,
+                        placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "搜台名或省份")
+            .navigationTitle("网络收音机")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                customStations = RadioCatalog.customStations()
+            }
+        }
+    }
+
+    // MARK: 分区数据
+
+    private var allStations: [RadioStation] {
+        RadioCatalog.builtin + customStations
+    }
+
+    private var visibleStations: [RadioStation] {
+        let keyword = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return allStations }
+        return allStations.filter {
+            $0.name.contains(keyword) || $0.region.contains(keyword)
+        }
+    }
+
+    private var pinnedStations: [RadioStation] {
+        RadioCatalog.pinnedNames.compactMap { name in
+            visibleStations.first { $0.name == name }
+        }
+    }
+
+    private var groups: [StationGroup] {
+        var result: [StationGroup] = []
+        if !pinnedStations.isEmpty {
+            result.append(StationGroup(title: "常用", items: pinnedStations))
+        }
+        let pinnedIDs = Set(pinnedStations.map { $0.id })
+
+        let mine = visibleStations.filter { $0.custom }
+        if !mine.isEmpty {
+            result.append(StationGroup(title: "我加的台", items: mine))
+        }
+
+        for region in regionOrder {
+            let items = visibleStations.filter {
+                !$0.custom && $0.region == region && !pinnedIDs.contains($0.id)
+            }
+            if !items.isEmpty {
+                result.append(StationGroup(title: region, items: items))
+            }
+        }
+        return result
+    }
+
+    // MARK: 正在播
+
+    @ViewBuilder
+    private var nowPlayingSection: some View {
+        if let station = radio.station {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(station.name)
+                            .font(.system(size: 16, weight: .bold))
+                        Text(stateText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        radio.toggle()
+                    } label: {
+                        Image(systemName: radio.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.system(size: 27))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 4)
+
+                if let error = radio.errorText, !error.isEmpty {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.orange)
+                }
+            } header: {
+                Text("正在播")
+            }
+        }
+    }
+
+    private var stateText: String {
+        let region = radio.station?.region ?? ""
+        if radio.isBuffering { return "正在缓冲…" }
+        if radio.isPlaying { return "直播中 · \(region)" }
+        return "已暂停 · \(region)"
+    }
+
+    // MARK: 自己加台
+
+    private var addSection: some View {
+        Section {
+            TextField("台名，比如 苏州交通广播", text: $newName)
+                .autocorrectionDisabled()
+            TextField("流地址，m3u8 或 mp3 直链", text: $newURL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+            Button {
+                let error = RadioCatalog.addCustom(name: newName, url: newURL)
+                if error.isEmpty {
+                    hint = "已添加，往下滚到「我加的台」就能点播"
+                    newName = ""
+                    newURL = ""
+                    customStations = RadioCatalog.customStations()
+                } else {
+                    hint = error
+                }
+            } label: {
+                Label("添加这个电台", systemImage: "plus.circle.fill")
+            }
+        } header: {
+            Text("自己加台")
+        } footer: {
+            Text("贴的是音频流地址（m3u8 / mp3 / aac 都行）。加完出现在「我加的台」，点右边的红桶可删。")
+        }
+    }
+
+    // MARK: 单个电台
+
+    private func stationRow(_ station: RadioStation) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: isCurrent(station) ? "waveform" : "radio")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isCurrent(station) ? AppTheme.accent : Color.white.opacity(0.6))
+                    .frame(width: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(station.name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isCurrent(station) ? AppTheme.accent : Color.white)
+                    Text(station.region)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+
+                Spacer(minLength: 4)
+
+                if isCurrent(station) {
+                    if radio.isBuffering {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                    } else {
+                        Image(systemName: radio.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { tapStation(station) }
+
+            if station.custom {
+                Button {
+                    RadioCatalog.deleteCustom(url: station.url)
+                    customStations = RadioCatalog.customStations()
+                    hint = "已删掉「\(station.name)」"
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.red.opacity(0.85))
+                        .padding(.leading, 6)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 3)
+        .listRowBackground(Color(red: 0.10, green: 0.10, blue: 0.13))
+        .listRowSeparatorTint(Color.white.opacity(0.12))
+    }
+
+    private func isCurrent(_ station: RadioStation) -> Bool {
+        radio.isActive && radio.station?.id == station.id
+    }
+
+    private func tapStation(_ station: RadioStation) {
+        if radio.isActive, radio.station?.id == station.id {
+            radio.toggle()
+        } else {
+            radio.stationList = visibleStations
+            radio.play(station)
         }
     }
 }
