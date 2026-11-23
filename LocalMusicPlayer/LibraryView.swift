@@ -551,9 +551,10 @@ struct LibraryView: View {
         guard let station = radio.station else {
             return "全国 \(RadioCatalog.builtin.count) 个台"
         }
-        if radio.isBuffering { return "\(station.name) 缓冲中" }
-        if radio.isPlaying { return "正在播 \(station.name)" }
-        return "上次听 \(station.name)"
+        let timer = radio.sleepRemaining > 0 ? " · 定时 \(radio.sleepRemainingText)" : ""
+        if radio.isBuffering { return "\(station.name) 缓冲中" + timer }
+        if radio.isPlaying { return "正在播 \(station.name)" + timer }
+        return "上次听 \(station.name)" + timer
     }
 
     @ViewBuilder
@@ -610,7 +611,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.14（网络收音机 + 全国电台）")
+                Text("糖敏飞 v3.15（收音机定时关闭）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1005,7 +1006,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.14")
+                Text("当前版本 v3.15")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -1212,7 +1213,9 @@ struct RadioMiniBar: View {
         if radio.isBuffering { return "正在缓冲…" }
         if let error = radio.errorText, !error.isEmpty { return error }
         let region = radio.station?.region ?? ""
-        return radio.isPlaying ? "直播中 · \(region)" : "已暂停 · \(region)"
+        let base = radio.isPlaying ? "直播中 · \(region)" : "已暂停 · \(region)"
+        if radio.sleepRemaining > 0 { return base + " · 定时 \(radio.sleepRemainingText)" }
+        return base
     }
 }
 
@@ -1244,6 +1247,7 @@ struct RadioSheetView: View {
         NavigationStack {
             List {
                 nowPlayingSection
+                sleepSection
                 addSection
                 if !hint.isEmpty {
                     Section {
@@ -1371,8 +1375,68 @@ struct RadioSheetView: View {
         return "已暂停 · \(region)"
     }
 
-    // MARK: 自己加台
+    // MARK: 定时关闭收音机
 
+    @ViewBuilder
+    private var sleepSection: some View {
+        Section {
+            if radio.sleepRemaining > 0 {
+                HStack(spacing: 10) {
+                    Image(systemName: "moon.zzz.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(AppTheme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("还剩 \(radio.sleepRemainingText) 自动关掉")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("到点会停掉电台，不会一直响着")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        radio.cancelSleepTimer()
+                        hint = "定时关闭已取消"
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 4)
+            } else {
+                HStack(spacing: 8) {
+                    ForEach([15, 30, 60, 90], id: \.self) { minutes in
+                        Button {
+                            radio.setSleepTimer(minutes: minutes)
+                            hint = "已设好 \(minutes) 分钟后自动关掉收音机"
+                        } label: {
+                            Text("\(minutes) 分")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(Color.white.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                if let notice = radio.sleepNotice, !notice.isEmpty {
+                    Text(notice)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.orange)
+                }
+            }
+        } header: {
+            Text("定时关闭收音机")
+        } footer: {
+            Text("挂着电台睡觉用：选一个时长，到点自动停。中途想取消点「取消」，剩余时间也会显示在下面的播放条上。")
+        }
+    }
+
+    // MARK: 自己加台
     private var addSection: some View {
         Section {
             TextField("台名，比如 苏州交通广播", text: $newName)

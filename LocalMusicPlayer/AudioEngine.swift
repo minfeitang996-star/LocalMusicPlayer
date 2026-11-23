@@ -1364,6 +1364,10 @@ final class RadioEngine: NSObject, ObservableObject {
     @Published private(set) var isActive = false
     @Published var errorText: String?
 
+    /// 收音机定时关闭
+    @Published private(set) var sleepRemaining: TimeInterval = 0
+    @Published var sleepNotice: String?
+
     /// 本地播放器：收音机出声时把它静音
     weak var audio: AudioEngine?
     /// 当前列表，锁屏 / 车机的「上一个下一个」靠它换台
@@ -1374,6 +1378,9 @@ final class RadioEngine: NSObject, ObservableObject {
     private var timeControlObs: NSKeyValueObservation?
     private var observers: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption = false
+
+    private var sleepTimer: Timer?
+    private var sleepEndDate: Date?
 
     private static let widgetSuiteName = "group.com.localmusicplayer.app"
     private static let lastStationKey = "radioLastStationURL"
@@ -1406,6 +1413,7 @@ final class RadioEngine: NSObject, ObservableObject {
         audio?.silenceForRadio()
         self.station = station
         errorText = nil
+        sleepNotice = nil
         isActive = true
         UserDefaults.standard.set(station.url, forKey: Self.lastStationKey)
 
@@ -1478,6 +1486,7 @@ final class RadioEngine: NSObject, ObservableObject {
     /// 让位给本地播放：停掉电台但记住它，下次点一下还能接着听
     func stopForLocalPlayback() {
         guard isActive || station != nil else { return }
+        cancelSleepTimer()
         player.pause()
         player.replaceCurrentItem(with: nil)
         itemObs?.invalidate()
@@ -1489,6 +1498,7 @@ final class RadioEngine: NSObject, ObservableObject {
 
     /// 彻底关掉收音机
     func shutdown() {
+        cancelSleepTimer()
         player.pause()
         player.replaceCurrentItem(with: nil)
         itemObs?.invalidate()
@@ -1520,6 +1530,49 @@ final class RadioEngine: NSObject, ObservableObject {
     func restoreLastStation() {
         guard station == nil else { return }
         station = Self.lastStation()
+    }
+
+    // MARK: 定时关闭收音机
+
+    /// 到点自动关掉收音机（睡觉挂着电台用）
+    func setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        guard minutes > 0 else { return }
+
+        sleepNotice = nil
+        let end = Date().addingTimeInterval(Double(minutes) * 60)
+        sleepEndDate = end
+        sleepRemaining = Double(minutes) * 60
+
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let endDate = self.sleepEndDate else { return }
+                self.sleepRemaining = max(0, endDate.timeIntervalSinceNow)
+                if self.sleepRemaining <= 0 {
+                    self.cancelSleepTimer()
+                    if self.isPlaying || self.isBuffering { self.pause() }
+                    self.sleepNotice = "定时到了，收音机已经关掉"
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sleepTimer = timer
+    }
+
+    func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepEndDate = nil
+        sleepRemaining = 0
+    }
+
+    var sleepRemainingText: String {
+        guard sleepRemaining > 0 else { return "" }
+        let total = Int(sleepRemaining.rounded())
+        if total >= 3600 {
+            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     // MARK: 内部
