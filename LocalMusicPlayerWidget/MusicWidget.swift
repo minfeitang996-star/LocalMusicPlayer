@@ -22,10 +22,12 @@ struct MusicProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (MusicEntry) -> Void) {
+        cleanUpStaleActivityIfNeeded()
         completion(currentEntry())
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MusicEntry>) -> Void) {
+        cleanUpStaleActivityIfNeeded()
         // 每 2 分钟要一条新记录，系统按预算调度，实际刷新频率可能更低
         let entry = currentEntry()
         completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(120))))
@@ -46,6 +48,20 @@ struct MusicProvider: TimelineProvider {
         let playing = defaults?.bool(forKey: "widgetPlaying") ?? false
         return MusicEntry(date: Date(), title: title, subtitle: subtitle,
                           position: position, duration: duration, playing: playing, hasData: true)
+    }
+
+    /// App 被强杀时没人能结束卡片，这里由小组件进程兜底：超过 3 分钟没心跳就收掉
+    private func cleanUpStaleActivityIfNeeded() {
+        let defaults = UserDefaults(suiteName: widgetGroupID)
+        let beat = defaults?.double(forKey: "islandHeartbeat") ?? 0
+        guard beat > 0 else { return }
+        guard Date().timeIntervalSince1970 - beat > 180 else { return }
+        let running = Activity<NowPlayingAttributes>.activities
+        guard !running.isEmpty else { return }
+        for item in running {
+            Task { await item.end(nil, dismissalPolicy: .immediate) }
+        }
+        defaults?.set(0, forKey: "islandHeartbeat")
     }
 
     static func timeText(_ seconds: Double) -> String {

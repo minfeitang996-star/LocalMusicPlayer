@@ -613,7 +613,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.23（点卡片不再自动续播）")
+                Text("糖敏飞 v3.24（灰卡自动清理）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1023,7 +1023,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.23")
+                Text("当前版本 v3.24")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

@@ -1876,6 +1876,10 @@ final class LiveActivityBridge {
 
         lastSyncPlaying = isPlaying
 
+        // 心跳：给小组件进程看，App 还活着才写
+        UserDefaults(suiteName: "group.com.localmusicplayer.app")?
+            .set(Date().timeIntervalSince1970, forKey: "islandHeartbeat")
+
         // 暂停 / 播完 / 从锁屏或控制中心按暂停，都是同一条 sync：停下来就 5 秒后把岛收掉
         if isPlaying {
             pauseEndTask?.cancel()
@@ -1930,6 +1934,8 @@ final class LiveActivityBridge {
     /// 把系统里本 App 的所有卡片（含上次被强杀留下的）一次全部结束
     func endAllNow() {
         testHoldUntil = nil
+        UserDefaults(suiteName: "group.com.localmusicplayer.app")?
+            .set(0, forKey: "islandHeartbeat")
         pauseEndTask?.cancel()
         pauseEndTask = nil
         stopWatchdog()
