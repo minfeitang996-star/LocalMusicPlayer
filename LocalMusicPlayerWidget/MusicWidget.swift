@@ -239,6 +239,40 @@ struct NowPlayingLockScreenView: View {
     }
 }
 
+struct LiveWaveform: View {
+    let playing: Bool
+
+    var body: some View {
+        Image(systemName: "waveform")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Color.pink)
+            .symbolEffect(.variableColor.iterative, isActive: playing)
+    }
+}
+
+/// 岛上会自己走的计时（系统驱动，不靠 App 每秒推）
+struct LiveTimeText: View {
+    let state: NowPlayingAttributes.ContentState
+
+    private var start: Date { state.anchor.addingTimeInterval(-state.position) }
+    private var end: Date { start.addingTimeInterval(max(1, state.duration)) }
+
+    var body: some View {
+        Group {
+            if state.isPlaying, state.duration > 0 {
+                Text(timerInterval: start...end, countsDown: false, showsHours: false)
+            } else {
+                Text(state.duration > 0 ? MusicProvider.timeText(state.position) : "播放")
+            }
+        }
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(Color.pink)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+    }
+}
+
 struct NowPlayingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NowPlayingAttributes.self) { context in
@@ -247,44 +281,68 @@ struct NowPlayingLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.center) {
-                    VStack(spacing: 2) {
+                DynamicIslandExpandedRegion(.leading) {
+                    LiveWaveform(playing: context.state.isPlaying)
+                        .padding(.leading, 10)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Group {
+                        if context.state.isRadio {
+                            Text("直播")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Color.pink)
+                        } else {
+                            LiveTimeText(state: context.state)
+                        }
+                    }
+                    .padding(.trailing, 10)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(context.state.title)
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Color.white)
                             .lineLimit(1)
+
                         Text(context.state.subtitle)
                             .font(.system(size: 11))
-                            .foregroundStyle(Color(white: 0.75))
+                            .foregroundStyle(Color(white: 0.72))
                             .lineLimit(1)
+
+                        if context.state.isRadio {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(Color.pink)
+                                    .frame(width: 6, height: 6)
+                                Text("正在直播 · 点这里回到播放器")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color(white: 0.72))
+                            }
+                        } else if context.state.duration > 0 {
+                            NowPlayingProgressView(state: context.state)
+                        }
                     }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 6) {
-                        Image(systemName: context.state.isRadio
-                              ? "dot.radiowaves.left.and.right"
-                              : (context.state.isPlaying ? "waveform" : "pause.fill"))
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(context.state.isRadio
-                             ? "网络电台直播"
-                             : (context.state.isPlaying ? "正在播放" : "已暂停"))
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(Color.pink)
-                    .padding(.bottom, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 8)
                 }
             } compactLeading: {
-                Image(systemName: "music.note")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(Color.pink)
+                LiveWaveform(playing: context.state.isPlaying)
             } compactTrailing: {
-                Image(systemName: context.state.isPlaying ? "waveform" : "pause.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.pink)
+                Group {
+                    if context.state.isRadio {
+                        Text("直播")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.pink)
+                    } else {
+                        LiveTimeText(state: context.state)
+                    }
+                }
             } minimal: {
-                Image(systemName: "music.note")
+                Image(systemName: context.state.isPlaying ? "waveform" : "pause.fill")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(Color.pink)
+                    .symbolEffect(.variableColor.iterative, isActive: context.state.isPlaying)
             }
             .keylineTint(Color.pink)
         }

@@ -106,6 +106,15 @@ final class AudioEngine: NSObject, ObservableObject {
         }
         registerRemoteCommands()
         observeInterruptions()
+
+        // 灵动岛跟 App 走：启动先清残留卡片；退后台没在播就收；App 退出一律收
+        if #available(iOS 16.2, *) {
+            LiveActivityBridge.shared.clearResidualActivities()
+            LiveActivityBridge.shared.startLifecycleObserving { [weak self] in
+                guard let self else { return false }
+                return self.isPlaying || (self.radio?.isActive ?? false)
+            }
+        }
     }
 
     private func configureSession() {
@@ -1846,7 +1855,9 @@ final class LiveActivityBridge {
                                                       position: position,
                                                       duration: duration,
                                                       anchor: Date())
-        let content = ActivityContent(state: state, staleDate: nil)
+        // 在播时 100 秒内必须收到下一次刷新；万一 App 被系统清掉，卡片会自动变灰过期，不会一直装作在播
+        let content = ActivityContent(state: state,
+                                      staleDate: Date().addingTimeInterval(isPlaying ? 100 : 900))
 
         if let activity {
             guard signature != lastSignature else { return }
@@ -1869,5 +1880,49 @@ final class LiveActivityBridge {
         self.activity = nil
         lastSignature = ""
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    /// App 重新启动时，清掉上次（比如被强杀）残留的卡片
+    func clearResidualActivities() {
+        let running = Activity<NowPlayingAttributes>.activities
+        guard !running.isEmpty else { return }
+        self.activity = nil
+        lastSignature = ""
+        for item in running {
+            Task { await item.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// 跟着 App 生命周期走：退到后台且没在播就收掉，App 退出一律收掉
+    private var lifecycleObserving = false
+
+    func startLifecycleObserving(isAnyPlaying: @escaping @MainActor () -> Bool) {
+        guard !lifecycleObserving else { return }
+        lifecycleObserving = true
+
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { _ in
+            Task { @MainActor in LiveActivityBridge.shared.end() }
+        }
+
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                               object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                // 给「切到后台马上还会接着放」留几秒缓冲
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if !isAnyPlaying() {
+                    LiveActivityBridge.shared.end()
+                }
+            }
+        }
+
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                if !isAnyPlaying() {
+                    LiveActivityBridge.shared.end()
+                }
+            }
+        }
     }
 }

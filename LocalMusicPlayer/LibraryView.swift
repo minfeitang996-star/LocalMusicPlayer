@@ -611,7 +611,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.19（灵动岛显示修复）")
+                Text("糖敏飞 v3.20（灵动岛动态 + 退出即收）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1017,7 +1017,7 @@ struct FolderSheet: View {
                                                        duration: 180)
                     }
                 }
-                Text("当前版本 v3.19")
+                Text("当前版本 v3.20")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
