@@ -611,7 +611,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.18（灵动岛实时活动）")
+                Text("糖敏飞 v3.19（灵动岛显示修复）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1006,7 +1006,18 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.18")
+                Button("检测灵动岛（点一下看显示）") {
+                    if #available(iOS 16.2, *) {
+                        LiveActivityBridge.shared.sync(kind: "music",
+                                                       title: "灵动岛测试 · 糖敏飞",
+                                                       subtitle: "看到这行字说明显示正常",
+                                                       isPlaying: true,
+                                                       isRadio: false,
+                                                       position: 30,
+                                                       duration: 180)
+                    }
+                }
+                Text("当前版本 v3.19")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

@@ -247,46 +247,46 @@ struct NowPlayingLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: context.state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(context.state.isPlaying ? Color.pink : Color.white.opacity(0.6))
-                        .padding(.leading, 6)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    Text(context.state.isRadio ? "直播" : MusicProvider.timeText(context.state.position))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .padding(.trailing, 6)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 4) {
+                DynamicIslandExpandedRegion(.center) {
+                    VStack(spacing: 2) {
                         Text(context.state.title)
                             .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.white)
                             .lineLimit(1)
                         Text(context.state.subtitle)
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(Color(white: 0.75))
                             .lineLimit(1)
-                        if !context.state.isRadio, context.state.duration > 0 {
-                            NowPlayingProgressView(state: context.state)
-                        }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HStack(spacing: 6) {
+                        Image(systemName: context.state.isRadio
+                              ? "dot.radiowaves.left.and.right"
+                              : (context.state.isPlaying ? "waveform" : "pause.fill"))
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(context.state.isRadio
+                             ? "网络电台直播"
+                             : (context.state.isPlaying ? "正在播放" : "已暂停"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(Color.pink)
+                    .padding(.bottom, 4)
                 }
             } compactLeading: {
-                Image(systemName: context.state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
-                    .foregroundStyle(context.state.isPlaying ? Color.pink : Color.white)
+                Image(systemName: "music.note")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.pink)
             } compactTrailing: {
                 Image(systemName: context.state.isPlaying ? "waveform" : "pause.fill")
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.pink)
             } minimal: {
-                Image(systemName: context.state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
-                    .foregroundStyle(.pink)
+                Image(systemName: "music.note")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Color.pink)
             }
-            .keylineTint(.pink)
-            .widgetURL(URL(string: "tangminfei://play"))
+            .keylineTint(Color.pink)
         }
     }
 }
