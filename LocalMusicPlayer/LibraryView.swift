@@ -611,7 +611,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.15（收音机定时关闭）")
+                Text("糖敏飞 v3.16（锁屏控台 + 电台收藏 + 多选删除）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1006,7 +1006,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.15")
+                Text("当前版本 v3.16")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -1230,6 +1230,10 @@ struct RadioSheetView: View {
     @State private var newURL = ""
     @State private var hint = ""
     @State private var customStations: [RadioStation] = []
+    @State private var favoriteStations: [RadioStation] = []
+    @State private var hiddenStationCount = 0
+    @State private var radioEditing = false
+    @State private var selectedStations: Set<String> = []
 
     private let regionOrder = ["央广", "江苏", "上海", "浙江", "安徽", "山东", "河南",
                                "北京", "广东", "福建", "江西", "河北", "山西", "内蒙古",
@@ -1248,6 +1252,7 @@ struct RadioSheetView: View {
             List {
                 nowPlayingSection
                 sleepSection
+                favoriteSection
                 addSection
                 if !hint.isEmpty {
                     Section {
@@ -1265,6 +1270,34 @@ struct RadioSheetView: View {
                         Text(group.title)
                     }
                 }
+                if radioEditing {
+                    Section {
+                        Button(role: .destructive) {
+                            deleteSelectedStations()
+                        } label: {
+                            Label(selectedStations.isEmpty
+                                  ? "先勾上台再删"
+                                  : "删掉勾选的 \(selectedStations.count) 个台",
+                                  systemImage: "trash")
+                        }
+                        .disabled(selectedStations.isEmpty)
+
+                        Button("取消多选") { exitStationEditing() }
+                    } footer: {
+                        Text("自己加的台会真删掉；内置台只是从列表里移走，随时能恢复。")
+                    }
+                }
+                if hiddenStationCount > 0 {
+                    Section {
+                        Button {
+                            let count = RadioCatalog.restoreHidden()
+                            hiddenStationCount = 0
+                            hint = "已恢复 \(count) 个内置台"
+                        } label: {
+                            Label("恢复删掉的 \(hiddenStationCount) 个内置台", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
@@ -1275,12 +1308,25 @@ struct RadioSheetView: View {
             .navigationTitle("网络收音机")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(radioEditing ? "取消" : "多选删除") {
+                        if radioEditing {
+                            exitStationEditing()
+                        } else {
+                            radioEditing = true
+                            selectedStations.removeAll()
+                            search = ""
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
             }
             .onAppear {
                 customStations = RadioCatalog.customStations()
+                favoriteStations = RadioCatalog.favoriteStations()
+                hiddenStationCount = RadioCatalog.hiddenURLs().count
             }
         }
     }
@@ -1288,7 +1334,17 @@ struct RadioSheetView: View {
     // MARK: 分区数据
 
     private var allStations: [RadioStation] {
-        RadioCatalog.builtin + customStations
+        (RadioCatalog.builtin + customStations).filter { !RadioCatalog.isHidden($0) }
+    }
+
+    /// 收藏的台（跟着搜索一起过滤）
+    private var visibleFavorites: [RadioStation] {
+        let keyword = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return favoriteStations.filter { station in
+            guard !RadioCatalog.isHidden(station) else { return false }
+            if keyword.isEmpty { return true }
+            return station.name.contains(keyword) || station.region.contains(keyword)
+        }
     }
 
     private var visibleStations: [RadioStation] {
@@ -1436,6 +1492,29 @@ struct RadioSheetView: View {
         }
     }
 
+    // MARK: 我的收藏
+
+    @ViewBuilder
+    private var favoriteSection: some View {
+        Section {
+            if visibleFavorites.isEmpty {
+                Text("还没收藏台。点每个台右边的星，常听的台就收在这里。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.5))
+            } else {
+                ForEach(visibleFavorites) { station in
+                    stationRow(station)
+                }
+            }
+        } header: {
+            Text("我的收藏")
+        } footer: {
+            if !visibleFavorites.isEmpty {
+                Text("\(visibleFavorites.count) 个常听的台，点一下就播。")
+            }
+        }
+    }
+
     // MARK: 自己加台
     private var addSection: some View {
         Section {
@@ -1469,6 +1548,13 @@ struct RadioSheetView: View {
 
     private func stationRow(_ station: RadioStation) -> some View {
         HStack(spacing: 10) {
+            if radioEditing {
+                Image(systemName: selectedStations.contains(station.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(selectedStations.contains(station.id) ? AppTheme.accent : Color.white.opacity(0.3))
+                    .onTapGesture { toggleStationSelection(station) }
+            }
+
             HStack(spacing: 10) {
                 Image(systemName: isCurrent(station) ? "waveform" : "radio")
                     .font(.system(size: 14, weight: .semibold))
@@ -1479,6 +1565,7 @@ struct RadioSheetView: View {
                     Text(station.name)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(isCurrent(station) ? AppTheme.accent : Color.white)
+                        .lineLimit(1)
                     Text(station.region)
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.45))
@@ -1486,7 +1573,7 @@ struct RadioSheetView: View {
 
                 Spacer(minLength: 4)
 
-                if isCurrent(station) {
+                if isCurrent(station) && !radioEditing {
                     if radio.isBuffering {
                         ProgressView()
                             .scaleEffect(0.7)
@@ -1498,19 +1585,43 @@ struct RadioSheetView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { tapStation(station) }
+            .onTapGesture {
+                if radioEditing {
+                    toggleStationSelection(station)
+                } else {
+                    tapStation(station)
+                }
+            }
 
-            if station.custom {
+            if !radioEditing {
+                Button {
+                    RadioCatalog.toggleFavorite(station)
+                    favoriteStations = RadioCatalog.favoriteStations()
+                    hint = RadioCatalog.isFavorite(station)
+                        ? "已把「\(station.name)」放进我的收藏"
+                        : "已取消收藏「\(station.name)」"
+                } label: {
+                    Image(systemName: RadioCatalog.isFavorite(station) ? "star.fill" : "star")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(RadioCatalog.isFavorite(station) ? Color.yellow : Color.white.opacity(0.4))
+                        .frame(width: 32, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if station.custom && !radioEditing {
                 Button {
                     RadioCatalog.deleteCustom(url: station.url)
                     customStations = RadioCatalog.customStations()
+                    favoriteStations = RadioCatalog.favoriteStations()
                     hint = "已删掉「\(station.name)」"
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.red.opacity(0.85))
-                        .padding(.leading, 6)
-                        .frame(width: 34, height: 34)
+                        .padding(.leading, 4)
+                        .frame(width: 32, height: 34)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1532,5 +1643,58 @@ struct RadioSheetView: View {
             radio.stationList = visibleStations
             radio.play(station)
         }
+    }
+
+    // MARK: 多选删除
+
+    private func toggleStationSelection(_ station: RadioStation) {
+        if selectedStations.contains(station.id) {
+            selectedStations.remove(station.id)
+        } else {
+            selectedStations.insert(station.id)
+        }
+    }
+
+    private func exitStationEditing() {
+        radioEditing = false
+        selectedStations.removeAll()
+    }
+
+    private func deleteSelectedStations() {
+        var pool = allStations
+        for station in favoriteStations where !pool.contains(where: { $0.id == station.id }) {
+            pool.append(station)
+        }
+        let targets = pool.filter { selectedStations.contains($0.id) }
+        guard !targets.isEmpty else { return }
+
+        var removedCustom = 0
+        var hiddenBuiltin = 0
+        for station in targets {
+            if station.custom {
+                RadioCatalog.deleteCustom(url: station.url)
+                removedCustom += 1
+            } else {
+                RadioCatalog.hide(urls: [station.url])
+                hiddenBuiltin += 1
+            }
+            RadioCatalog.removeFavorite(url: station.url)
+        }
+
+        customStations = RadioCatalog.customStations()
+        favoriteStations = RadioCatalog.favoriteStations()
+        hiddenStationCount = RadioCatalog.hiddenURLs().count
+
+        if targets.contains(where: { $0.id == radio.station?.id }) {
+            radio.shutdown()
+        }
+
+        var parts: [String] = []
+        if removedCustom > 0 { parts.append("删掉 \(removedCustom) 个自己加的台") }
+        if hiddenBuiltin > 0 { parts.append("移走 \(hiddenBuiltin) 个内置台（可恢复）") }
+        hint = parts.isEmpty ? "没删东西" : parts.joined(separator: "，")
+
+        selectedStations.removeAll()
+        radioEditing = false
     }
 }

@@ -826,10 +826,13 @@ final class AudioEngine: NSObject, ObservableObject {
         info[MPMediaItemPropertyPlaybackDuration] = duration
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(rate) : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
         if let artwork {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 
     private func registerRemoteCommands() {
@@ -923,6 +926,22 @@ final class AudioEngine: NSObject, ObservableObject {
             }
             return .success
         }
+
+        // 锁屏上必须明确打开这些按钮，否则部分系统版本不显示上一首 / 下一首
+        setRemoteRadioMode(false)
+    }
+
+    /// 锁屏按钮模式：本地歌能拖进度、前后 15 秒；电台是直播，只留上一台 / 下一台 / 播放暂停
+    func setRemoteRadioMode(_ isRadio: Bool) {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = !isRadio
+        center.skipForwardCommand.isEnabled = !isRadio
+        center.skipBackwardCommand.isEnabled = !isRadio
     }
 
     /// 回到前台时补一次恢复（防止系统没送到中断结束通知）
@@ -1346,10 +1365,75 @@ enum RadioCatalog {
         return ""
     }
 
+    /// 删掉自己加的台：收藏 / 隐藏记录一起清掉
     static func deleteCustom(url: String) {
         var list = UserDefaults.standard.array(forKey: customKey) as? [[String: Any]] ?? []
         list.removeAll { ($0["url"] as? String) == url }
         UserDefaults.standard.set(list, forKey: customKey)
+        removeFavorite(url: url)
+    }
+
+    // MARK: 收藏的台
+
+    private static let favoriteKey = "radioFavoriteURLs"
+
+    static func favoriteURLs() -> [String] {
+        UserDefaults.standard.stringArray(forKey: favoriteKey) ?? []
+    }
+
+    static func isFavorite(_ station: RadioStation) -> Bool {
+        favoriteURLs().contains(station.url)
+    }
+
+    static func toggleFavorite(_ station: RadioStation) {
+        if isFavorite(station) {
+            removeFavorite(url: station.url)
+        } else {
+            var list = favoriteURLs()
+            list.insert(station.url, at: 0)
+            UserDefaults.standard.set(list, forKey: favoriteKey)
+        }
+    }
+
+    static func removeFavorite(url: String) {
+        let list = favoriteURLs().filter { $0 != url }
+        UserDefaults.standard.set(list, forKey: favoriteKey)
+    }
+
+    /// 收藏的台，按收藏顺序排
+    static func favoriteStations() -> [RadioStation] {
+        let all = builtin + customStations()
+        return favoriteURLs().compactMap { url in all.first { $0.url == url } }
+    }
+
+    // MARK: 删掉的内置台（只是从列表藏起来，随时能恢复）
+
+    private static let hiddenKey = "radioHiddenURLs"
+
+    static func hiddenURLs() -> [String] {
+        UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []
+    }
+
+    static func isHidden(_ station: RadioStation) -> Bool {
+        hiddenURLs().contains(station.url)
+    }
+
+    static func hide(urls: [String]) {
+        var list = hiddenURLs()
+        for url in urls where !list.contains(url) { list.append(url) }
+        UserDefaults.standard.set(list, forKey: hiddenKey)
+    }
+
+    /// 恢复全部删掉的内置台，返回恢复的数量
+    static func restoreHidden() -> Int {
+        let count = hiddenURLs().count
+        UserDefaults.standard.removeObject(forKey: hiddenKey)
+        return count
+    }
+
+    static func unhide(url: String) {
+        let list = hiddenURLs().filter { $0 != url }
+        UserDefaults.standard.set(list, forKey: hiddenKey)
     }
 }
 
@@ -1411,6 +1495,7 @@ final class RadioEngine: NSObject, ObservableObject {
         }
 
         audio?.silenceForRadio()
+        audio?.setRemoteRadioMode(true)
         self.station = station
         errorText = nil
         sleepNotice = nil
@@ -1462,6 +1547,7 @@ final class RadioEngine: NSObject, ObservableObject {
             return
         }
         audio?.silenceForRadio()
+        audio?.setRemoteRadioMode(true)
         isActive = true
         activateSession()
         player.play()
@@ -1487,6 +1573,7 @@ final class RadioEngine: NSObject, ObservableObject {
     func stopForLocalPlayback() {
         guard isActive || station != nil else { return }
         cancelSleepTimer()
+        audio?.setRemoteRadioMode(false)
         player.pause()
         player.replaceCurrentItem(with: nil)
         itemObs?.invalidate()
@@ -1499,6 +1586,7 @@ final class RadioEngine: NSObject, ObservableObject {
     /// 彻底关掉收音机
     func shutdown() {
         cancelSleepTimer()
+        audio?.setRemoteRadioMode(false)
         player.pause()
         player.replaceCurrentItem(with: nil)
         itemObs?.invalidate()
@@ -1597,7 +1685,10 @@ final class RadioEngine: NSObject, ObservableObject {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0
         info[MPNowPlayingInfoPropertyIsLiveStream] = true
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
     }
 
     private func publishToWidget() {
