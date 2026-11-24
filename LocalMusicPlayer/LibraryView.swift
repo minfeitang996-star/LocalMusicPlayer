@@ -611,7 +611,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.20（灵动岛动态 + 退出即收）")
+                Text("糖敏飞 v3.21（停播即收岛）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1017,7 +1017,12 @@ struct FolderSheet: View {
                                                        duration: 180)
                     }
                 }
-                Text("当前版本 v3.20")
+                Button("立即结束灵动岛（清掉残留卡片）") {
+                    if #available(iOS 16.2, *) {
+                        LiveActivityBridge.shared.endAllNow()
+                    }
+                }
+                Text("当前版本 v3.21")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

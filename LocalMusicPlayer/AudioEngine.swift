@@ -1834,6 +1834,7 @@ final class LiveActivityBridge {
 
     private var activity: Activity<NowPlayingAttributes>?
     private var lastSignature = ""
+    private var pauseEndTask: Task<Void, Never>?
 
     func sync(kind: String,
               title: String,
@@ -1855,10 +1856,17 @@ final class LiveActivityBridge {
                                                       position: position,
                                                       duration: duration,
                                                       anchor: Date())
-        // 在播时 100 秒内必须收到下一次刷新；万一 App 被系统清掉，卡片会自动变灰过期，不会一直装作在播
+        // 在播时 60 秒内必须收到下一次刷新；万一 App 被强杀，卡片会自动变灰过期，不会一直装作在播
         let content = ActivityContent(state: state,
-                                      staleDate: Date().addingTimeInterval(isPlaying ? 100 : 900))
+                                      staleDate: Date().addingTimeInterval(isPlaying ? 60 : 600))
 
+        // 暂停 / 播完 / 从锁屏或控制中心按暂停，都是同一条 sync：停下来就 5 秒后把岛收掉
+        if isPlaying {
+            pauseEndTask?.cancel()
+            pauseEndTask = nil
+        } else {
+            scheduleAutoEnd()
+        }
         if let activity {
             guard signature != lastSignature else { return }
             lastSignature = signature
@@ -1876,10 +1884,29 @@ final class LiveActivityBridge {
     }
 
     func end() {
+        pauseEndTask?.cancel()
+        pauseEndTask = nil
         guard let activity else { return }
         self.activity = nil
         lastSignature = ""
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    /// 停止出声后几秒自动收岛；期间又开播就把这个任务取消
+    private func scheduleAutoEnd() {
+        pauseEndTask?.cancel()
+        pauseEndTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            guard let self else { return }
+            self.pauseEndTask = nil
+            self.end()
+        }
+    }
+
+    /// 一键清掉当前卡片和所有残留卡片
+    func endAllNow() {
+        end()
+        clearResidualActivities()
     }
 
     /// App 重新启动时，清掉上次（比如被强杀）残留的卡片
