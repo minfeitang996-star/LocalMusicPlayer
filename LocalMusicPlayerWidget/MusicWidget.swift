@@ -235,7 +235,6 @@ struct NowPlayingLockScreenView: View {
             }
         }
         .padding(14)
-        .widgetURL(URL(string: "tangminfei://play"))
     }
 }
 

@@ -165,8 +165,10 @@ struct LibraryView: View {
             .onOpenURL { url in
                 // 从桌面小组件点进来：收音机在播就切播放/暂停，否则接着上次的位置听
                 guard url.scheme == "tangminfei" else { return }
+                // 只有桌面小组件的「继续收听」才自动出声；灵动岛卡片点开只进 App
+                guard url.host == "resume" else { return }
                 if radio.isActive {
-                    radio.toggle()
+                    radio.resume()
                 } else if engine.current == nil {
                     engine.restore(from: library.tracks)
                 } else if !engine.isPlaying {
@@ -174,8 +176,8 @@ struct LibraryView: View {
                 }
             }
             .onAppear {
-                // 接着上次的歌曲和进度继续播
-                engine.restore(from: library.tracks)
+                // 把上次那首装回来停在原处，但不自动出声
+                engine.restore(from: library.tracks, autoPlay: false)
                 radio.restoreLastStation()
             }
             .onReceive(NotificationCenter.default.publisher(for: .playerThemeChanged)) { _ in
@@ -187,8 +189,8 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: library.tracks.count) { _ in
-                // 扫描出新数据后，再尝试恢复上次播放
-                engine.restore(from: library.tracks)
+                // 扫描出新数据后装载上次那首，同样不自动出声
+                engine.restore(from: library.tracks, autoPlay: false)
             }
             .onChange(of: selectedFolder) { newValue in
                 // 换文件夹：把这个文件夹上次停下的那首歌、那秒数装回来（暂停态，不自动出声）
@@ -611,7 +613,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.22（停播自动收岛）")
+                Text("糖敏飞 v3.23（点卡片不再自动续播）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1021,7 +1023,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.22")
+                Text("当前版本 v3.23")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

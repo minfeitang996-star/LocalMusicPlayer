@@ -626,7 +626,7 @@ final class AudioEngine: NSObject, ObservableObject {
         saveScopeState()
     }
 
-    func restore(from tracks: [Track]) {
+    func restore(from tracks: [Track], autoPlay: Bool = true) {
         guard current == nil, !tracks.isEmpty else { return }
         let savedPath = UserDefaults.standard.string(forKey: Self.lastPathKey)
         let savedTitle = UserDefaults.standard.string(forKey: Self.lastTitleKey)
@@ -643,9 +643,14 @@ final class AudioEngine: NSObject, ObservableObject {
         guard let track = track else { return }
 
         let position = UserDefaults.standard.double(forKey: Self.lastPositionKey)
-        play(track, in: tracks)
-        if position > 1, position < duration - 1 {
-            seek(to: position)
+        if autoPlay {
+            play(track, in: tracks)
+            if position > 1, position < duration - 1 {
+                seek(to: position)
+            }
+        } else {
+            // 只把上次那首装回来、停在原来那秒，不自己出声
+            prepare(track, in: tracks, position: position)
         }
     }
 

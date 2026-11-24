@@ -34,13 +34,6 @@ struct LocalMusicPlayerApp: App {
                         // 从「文件」App 分享/用“本地音乐”打开进来的音频文件才导入；
                         // tangminfei:// 是桌面小组件的链接，别当成文件去读
                         library.importFiles([url])
-                    } else if url.scheme == "tangminfei" {
-                        // 桌面小组件点进来：收音机在播就切播放/暂停，否则接着播本地
-                        if radio.isActive {
-                            radio.toggle()
-                        } else {
-                            engine.resume()
-                        }
                     }
                 }
                 .onChange(of: scenePhase) { newPhase in
