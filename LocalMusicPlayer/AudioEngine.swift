@@ -1846,15 +1846,16 @@ final class LiveActivityBridge {
                                                       position: position,
                                                       duration: duration,
                                                       anchor: Date())
+        let content = ActivityContent(state: state, staleDate: nil)
 
         if let activity {
             guard signature != lastSignature else { return }
             lastSignature = signature
-            Task { await activity.update(using: state) }
+            Task { await activity.update(content) }
         } else {
             do {
                 activity = try Activity.request(attributes: NowPlayingAttributes(kind: kind),
-                                                content: state,
+                                                content: content,
                                                 pushType: nil)
                 lastSignature = signature
             } catch {
