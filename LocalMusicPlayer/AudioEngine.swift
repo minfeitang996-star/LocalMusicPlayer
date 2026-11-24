@@ -3,6 +3,7 @@ import AVFoundation
 import MediaPlayer
 import Combine
 import UIKit
+import ActivityKit
 
 enum RepeatMode: Int {
     case off      // 播完不循环
@@ -1109,6 +1110,7 @@ final class AudioEngine: NSObject, ObservableObject {
             suite.removeObject(forKey: "widgetDuration")
             suite.removeObject(forKey: "widgetPlaying")
             suite.removeObject(forKey: "widgetUpdated")
+            if #available(iOS 16.2, *) { LiveActivityBridge.shared.end() }
             return
         }
 
@@ -1125,6 +1127,17 @@ final class AudioEngine: NSObject, ObservableObject {
             subtitle = "听到 \(Self.timeText(elapsed))"
         }
         suite.set(subtitle, forKey: "widgetSubtitle")
+
+        // 灵动岛 / 锁屏活动卡片跟着当前歌走
+        if #available(iOS 16.2, *) {
+            LiveActivityBridge.shared.sync(kind: "music",
+                                           title: current.title,
+                                           subtitle: subtitle,
+                                           isPlaying: isPlaying,
+                                           isRadio: false,
+                                           position: elapsed,
+                                           duration: duration)
+        }
     }
 }
 
@@ -1603,6 +1616,7 @@ final class RadioEngine: NSObject, ObservableObject {
         if audio?.isPlaying != true {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             clearWidgetInfo()
+            if #available(iOS 16.2, *) { LiveActivityBridge.shared.end() }
         }
     }
 
@@ -1699,12 +1713,30 @@ final class RadioEngine: NSObject, ObservableObject {
 
     private func publishToWidget() {
         guard isActive, let station, let suite = UserDefaults(suiteName: Self.widgetSuiteName) else { return }
+        let subtitle: String
+        if isPlaying {
+            subtitle = "网络电台 · 直播中"
+        } else if isBuffering {
+            subtitle = "网络电台 · 缓冲中"
+        } else {
+            subtitle = "网络电台 · 已暂停"
+        }
         suite.set(station.name, forKey: "widgetTitle")
-        suite.set(isPlaying ? "网络电台 · 直播中" : "网络电台 · 已暂停", forKey: "widgetSubtitle")
+        suite.set(subtitle, forKey: "widgetSubtitle")
         suite.set(0, forKey: "widgetPosition")
         suite.set(0, forKey: "widgetDuration")
         suite.set(isPlaying, forKey: "widgetPlaying")
         suite.set(Date().timeIntervalSince1970, forKey: "widgetUpdated")
+
+        if #available(iOS 16.2, *) {
+            LiveActivityBridge.shared.sync(kind: "radio",
+                                           title: station.name,
+                                           subtitle: subtitle,
+                                           isPlaying: isPlaying,
+                                           isRadio: true,
+                                           position: 0,
+                                           duration: 0)
+        }
     }
 
     private func clearWidgetInfo() {
@@ -1766,5 +1798,75 @@ final class RadioEngine: NSObject, ObservableObject {
                 }
             }
         })
+    }
+}
+
+// MARK: - 灵动岛 / 锁屏实时活动
+
+@available(iOS 16.2, *)
+struct NowPlayingAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var title: String
+        var subtitle: String
+        var isPlaying: Bool
+        var isRadio: Bool
+        var position: Double
+        var duration: Double
+        var anchor: Date
+    }
+    var kind: String
+}
+
+/// 把「现在在听什么」推给灵动岛和锁屏活动卡片，本地歌和电台共用一张卡
+@available(iOS 16.2, *)
+@MainActor
+final class LiveActivityBridge {
+    static let shared = LiveActivityBridge()
+
+    private var activity: Activity<NowPlayingAttributes>?
+    private var lastSignature = ""
+
+    func sync(kind: String,
+              title: String,
+              subtitle: String,
+              isPlaying: Bool,
+              isRadio: Bool,
+              position: Double,
+              duration: Double) {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard !title.isEmpty else { end(); return }
+
+        // 20 秒一个刻度，别每秒都去唤系统
+        let bucket = duration > 0 ? Int(position / 20) : 0
+        let signature = "\(kind)|\(title)|\(isPlaying)|\(bucket)|\(isRadio)"
+        let state = NowPlayingAttributes.ContentState(title: title,
+                                                      subtitle: subtitle,
+                                                      isPlaying: isPlaying,
+                                                      isRadio: isRadio,
+                                                      position: position,
+                                                      duration: duration,
+                                                      anchor: Date())
+
+        if let activity {
+            guard signature != lastSignature else { return }
+            lastSignature = signature
+            Task { await activity.update(using: state) }
+        } else {
+            do {
+                activity = try Activity.request(attributes: NowPlayingAttributes(kind: kind),
+                                                content: state,
+                                                pushType: nil)
+                lastSignature = signature
+            } catch {
+                print("灵动岛启动失败: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func end() {
+        guard let activity else { return }
+        self.activity = nil
+        lastSignature = ""
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 }

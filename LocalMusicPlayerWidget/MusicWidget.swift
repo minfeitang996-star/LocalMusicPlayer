@@ -1,5 +1,6 @@
 import WidgetKit
 import SwiftUI
+import ActivityKit
 
 /// 主 App 与小组件约定的共享域（App Group 权限由 ldid 伪签名注入）
 private let widgetGroupID = "group.com.localmusicplayer.app"
@@ -142,6 +143,7 @@ struct MusicWidgetEntryView: View {
 struct MusicWidgetBundle: WidgetBundle {
     var body: some Widget {
         MusicWidget()
+        NowPlayingLiveActivity()
     }
 }
 
@@ -155,5 +157,136 @@ struct MusicWidget: Widget {
         .configurationDisplayName("糖敏飞音乐")
         .description("显示当前集和收听进度，点一下直接续听。")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+// MARK: - 灵动岛 / 锁屏实时活动
+
+struct NowPlayingAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable {
+        var title: String
+        var subtitle: String
+        var isPlaying: Bool
+        var isRadio: Bool
+        var position: Double
+        var duration: Double
+        var anchor: Date
+    }
+    var kind: String
+}
+
+struct NowPlayingProgressView: View {
+    let state: NowPlayingAttributes.ContentState
+
+    private var start: Date { state.anchor.addingTimeInterval(-state.position) }
+    private var end: Date { start.addingTimeInterval(max(1, state.duration)) }
+
+    var body: some View {
+        if state.isPlaying {
+            ProgressView(timerInterval: start...end, countsDown: false)
+                .tint(.pink)
+                .labelsHidden()
+        } else {
+            ProgressView(value: min(max(0, state.position), max(1, state.duration)),
+                         total: max(1, state.duration))
+                .tint(.pink)
+                .labelsHidden()
+        }
+    }
+}
+
+struct NowPlayingLockScreenView: View {
+    let state: NowPlayingAttributes.ContentState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.13, blue: 0.50),
+                                                      Color(red: 0.48, green: 0.16, blue: 0.46)],
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Text(state.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+
+            if !state.isRadio, state.duration > 0 {
+                NowPlayingProgressView(state: state)
+            }
+        }
+        .padding(14)
+        .widgetURL(URL(string: "tangminfei://play"))
+    }
+}
+
+struct NowPlayingLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: NowPlayingAttributes.self) { context in
+            NowPlayingLockScreenView(state: context.state)
+                .activityBackgroundTint(Color(red: 0.09, green: 0.09, blue: 0.13))
+                .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    Image(systemName: context.state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(context.state.isPlaying ? Color.pink : Color.white.opacity(0.6))
+                        .padding(.leading, 6)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(context.state.isRadio ? "直播" : MusicProvider.timeText(context.state.position))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .padding(.trailing, 6)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(context.state.title)
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
+                        Text(context.state.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
+                        if !context.state.isRadio, context.state.duration > 0 {
+                            NowPlayingProgressView(state: context.state)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                }
+            } compactLeading: {
+                Image(systemName: context.state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
+                    .foregroundStyle(context.state.isPlaying ? Color.pink : Color.white)
+            } compactTrailing: {
+                Image(systemName: context.state.isPlaying ? "waveform" : "pause.fill")
+                    .foregroundStyle(.white.opacity(0.85))
+            } minimal: {
+                Image(systemName: context.state.isRadio ? "dot.radiowaves.left.and.right" : "music.note")
+                    .foregroundStyle(.pink)
+            }
+            .keylineTint(.pink)
+            .widgetURL(URL(string: "tangminfei://play"))
+        }
     }
 }
