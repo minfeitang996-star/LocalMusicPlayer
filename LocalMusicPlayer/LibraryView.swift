@@ -611,7 +611,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.21（停播即收岛）")
+                Text("糖敏飞 v3.22（停播自动收岛）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -954,6 +954,21 @@ struct FolderSheet: View {
     private var folderList: some View {
         List {
             Section {
+                Button("立即结束灵动岛（把岛上卡片收掉）") {
+                    if #available(iOS 16.2, *) {
+                        LiveActivityBridge.shared.endAllNow()
+                    }
+                }
+                Button("检测灵动岛（推测试卡，40 秒自动消失）") {
+                    if #available(iOS 16.2, *) {
+                        LiveActivityBridge.shared.showTestCard()
+                    }
+                }
+            } header: {
+                Text("灵动岛（岛上一直挂着就点第一项）")
+            }
+
+            Section {
                 folderRow(title: "全部歌曲",
                           subtitle: allSubtitle,
                           folder: "",
@@ -1006,23 +1021,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Button("检测灵动岛（点一下看显示）") {
-                    if #available(iOS 16.2, *) {
-                        LiveActivityBridge.shared.sync(kind: "music",
-                                                       title: "灵动岛测试 · 糖敏飞",
-                                                       subtitle: "看到这行字说明显示正常",
-                                                       isPlaying: true,
-                                                       isRadio: false,
-                                                       position: 30,
-                                                       duration: 180)
-                    }
-                }
-                Button("立即结束灵动岛（清掉残留卡片）") {
-                    if #available(iOS 16.2, *) {
-                        LiveActivityBridge.shared.endAllNow()
-                    }
-                }
-                Text("当前版本 v3.21")
+                Text("当前版本 v3.22")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

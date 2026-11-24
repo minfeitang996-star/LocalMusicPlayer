@@ -110,6 +110,10 @@ final class AudioEngine: NSObject, ObservableObject {
         // 灵动岛跟 App 走：启动先清残留卡片；退后台没在播就收；App 退出一律收
         if #available(iOS 16.2, *) {
             LiveActivityBridge.shared.clearResidualActivities()
+            LiveActivityBridge.shared.playingCheck = { [weak self] in
+                guard let self else { return false }
+                return self.isPlaying || (self.radio?.isActive ?? false)
+            }
             LiveActivityBridge.shared.startLifecycleObserving { [weak self] in
                 guard let self else { return false }
                 return self.isPlaying || (self.radio?.isActive ?? false)
@@ -1119,7 +1123,7 @@ final class AudioEngine: NSObject, ObservableObject {
             suite.removeObject(forKey: "widgetDuration")
             suite.removeObject(forKey: "widgetPlaying")
             suite.removeObject(forKey: "widgetUpdated")
-            if #available(iOS 16.2, *) { LiveActivityBridge.shared.end() }
+            if #available(iOS 16.2, *) { LiveActivityBridge.shared.endAllNow() }
             return
         }
 
@@ -1625,7 +1629,7 @@ final class RadioEngine: NSObject, ObservableObject {
         if audio?.isPlaying != true {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             clearWidgetInfo()
-            if #available(iOS 16.2, *) { LiveActivityBridge.shared.end() }
+            if #available(iOS 16.2, *) { LiveActivityBridge.shared.endAllNow() }
         }
     }
 
@@ -1835,6 +1839,11 @@ final class LiveActivityBridge {
     private var activity: Activity<NowPlayingAttributes>?
     private var lastSignature = ""
     private var pauseEndTask: Task<Void, Never>?
+    private var watchdog: Timer?
+    private var lastSyncPlaying = false
+    private var testHoldUntil: Date?
+    /// 由 AudioEngine 注入：现在到底有没有在出声
+    var playingCheck: (@MainActor () -> Bool)?
 
     func sync(kind: String,
               title: String,
@@ -1860,6 +1869,8 @@ final class LiveActivityBridge {
         let content = ActivityContent(state: state,
                                       staleDate: Date().addingTimeInterval(isPlaying ? 60 : 600))
 
+        lastSyncPlaying = isPlaying
+
         // 暂停 / 播完 / 从锁屏或控制中心按暂停，都是同一条 sync：停下来就 5 秒后把岛收掉
         if isPlaying {
             pauseEndTask?.cancel()
@@ -1867,6 +1878,7 @@ final class LiveActivityBridge {
         } else {
             scheduleAutoEnd()
         }
+        ensureWatchdog()
         if let activity {
             guard signature != lastSignature else { return }
             lastSignature = signature
@@ -1884,40 +1896,78 @@ final class LiveActivityBridge {
     }
 
     func end() {
-        pauseEndTask?.cancel()
-        pauseEndTask = nil
-        guard let activity else { return }
-        self.activity = nil
-        lastSignature = ""
-        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        endAllNow()
+    }
+
+    /// 设置页「检测灵动岛」用：推一张测试卡，40 秒内不被自检收掉，到点自己消失
+    func showTestCard() {
+        testHoldUntil = Date().addingTimeInterval(40)
+        sync(kind: "music",
+             title: "灵动岛测试 · 糖敏飞",
+             subtitle: "看到这行字说明显示正常",
+             isPlaying: true,
+             isRadio: false,
+             position: 30,
+             duration: 180)
     }
 
     /// 停止出声后几秒自动收岛；期间又开播就把这个任务取消
     private func scheduleAutoEnd() {
         pauseEndTask?.cancel()
         pauseEndTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
             guard let self else { return }
             self.pauseEndTask = nil
-            self.end()
+            self.endAllNow()
         }
     }
 
-    /// 一键清掉当前卡片和所有残留卡片
+    /// 把系统里本 App 的所有卡片（含上次被强杀留下的）一次全部结束
     func endAllNow() {
-        end()
-        clearResidualActivities()
+        testHoldUntil = nil
+        pauseEndTask?.cancel()
+        pauseEndTask = nil
+        stopWatchdog()
+        activity = nil
+        lastSignature = ""
+        lastSyncPlaying = false
+        let running = Activity<NowPlayingAttributes>.activities
+        for item in running {
+            Task { await item.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 
     /// App 重新启动时，清掉上次（比如被强杀）残留的卡片
     func clearResidualActivities() {
-        let running = Activity<NowPlayingAttributes>.activities
-        guard !running.isEmpty else { return }
-        self.activity = nil
-        lastSignature = ""
-        for item in running {
-            Task { await item.end(nil, dismissalPolicy: .immediate) }
+        endAllNow()
+    }
+
+    /// 每 3 秒自检一次：只要卡还在、而 App 这时确实没在出声，就收掉
+    private func ensureWatchdog() {
+        guard watchdog == nil else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.checkIdle()
+            }
         }
+    }
+
+    private func stopWatchdog() {
+        watchdog?.invalidate()
+        watchdog = nil
+    }
+
+    private func checkIdle() {
+        if let hold = testHoldUntil, Date() < hold { return }
+        if Activity<NowPlayingAttributes>.activities.isEmpty {
+            stopWatchdog()
+            return
+        }
+        guard let playingCheck else { return }
+        if playingCheck() { return }
+        if lastSyncPlaying { lastSyncPlaying = false; return }
+        endAllNow()
     }
 
     /// 跟着 App 生命周期走：退到后台且没在播就收掉，App 退出一律收掉
@@ -1929,7 +1979,7 @@ final class LiveActivityBridge {
 
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification,
                                                object: nil, queue: .main) { _ in
-            Task { @MainActor in LiveActivityBridge.shared.end() }
+            Task { @MainActor in LiveActivityBridge.shared.endAllNow() }
         }
 
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
@@ -1938,7 +1988,7 @@ final class LiveActivityBridge {
                 // 给「切到后台马上还会接着放」留几秒缓冲
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 if !isAnyPlaying() {
-                    LiveActivityBridge.shared.end()
+                    LiveActivityBridge.shared.endAllNow()
                 }
             }
         }
@@ -1947,7 +1997,7 @@ final class LiveActivityBridge {
                                                object: nil, queue: .main) { _ in
             Task { @MainActor in
                 if !isAnyPlaying() {
-                    LiveActivityBridge.shared.end()
+                    LiveActivityBridge.shared.endAllNow()
                 }
             }
         }
