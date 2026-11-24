@@ -828,6 +828,11 @@ final class AudioEngine: NSObject, ObservableObject {
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(rate) : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
         info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
+        // 告诉系统「这是列表里的第几首、一共几首」，锁屏才会画出上一首 / 下一首
+        if queue.count > 1 {
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = max(0, min(index, queue.count - 1))
+        }
         if let artwork {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
         }
@@ -931,7 +936,8 @@ final class AudioEngine: NSObject, ObservableObject {
         setRemoteRadioMode(false)
     }
 
-    /// 锁屏按钮模式：本地歌能拖进度、前后 15 秒；电台是直播，只留上一台 / 下一台 / 播放暂停
+    /// 锁屏按钮模式：本地歌能拖进度；电台是直播，进度条关闭。
+    /// 前后 15 秒的按钮一律关掉——系统会用它顶掉锁屏上的上一首 / 下一首
     func setRemoteRadioMode(_ isRadio: Bool) {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
@@ -940,8 +946,8 @@ final class AudioEngine: NSObject, ObservableObject {
         center.nextTrackCommand.isEnabled = true
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = !isRadio
-        center.skipForwardCommand.isEnabled = !isRadio
-        center.skipBackwardCommand.isEnabled = !isRadio
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
     }
 
     /// 回到前台时补一次恢复（防止系统没送到中断结束通知）
