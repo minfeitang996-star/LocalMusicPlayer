@@ -83,6 +83,13 @@ final class AudioEngine: NSObject, ObservableObject {
     private var graphAttached = false
     private var wasPlayingBeforeInterruption = false
 
+    // MARK: v3.27 被打断后自动续播（微信语音 / 来电 / 看视频之后不用手动点）
+    /// 打断结束后的看门狗：反复确认真的出声了，没出声就重建链路
+    private var autoResumeTimer: Timer?
+    private var autoResumeTicks = 0
+    /// 打断恢复期间向系统申请的后台时间，避免刚恢复就被挂起
+    private var recoveryBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+
     /// 淡入淡出渐变
     private var fadeTimer: Timer?
     private var fadeGeneration = 0
@@ -976,6 +983,76 @@ final class AudioEngine: NSObject, ObservableObject {
         Task { await resumeAfterInterruption(attempt: 0) }
     }
 
+    // MARK: v3.27 打断后自动续播（不依赖用户回到 App）
+
+    /// 打断恢复期间向系统要一段后台时间；拿不到也不影响主流程
+    private func beginRecoveryWindow() {
+        guard recoveryBackgroundTask == .invalid else { return }
+        recoveryBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "resumeAfterInterruption") { [weak self] in
+            Task { @MainActor in self?.endRecoveryWindow() }
+        }
+    }
+
+    private func endRecoveryWindow() {
+        guard recoveryBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(recoveryBackgroundTask)
+        recoveryBackgroundTask = .invalid
+    }
+
+    /// 打断结束后 60 秒内反复核对：该播却没播（或被系统静音成假播放）就接回来
+    private func startAutoResumeWatchdog() {
+        autoResumeTimer?.invalidate()
+        autoResumeTicks = 0
+        beginRecoveryWindow()
+        autoResumeTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.tickAutoResume()
+            }
+        }
+    }
+
+    private func tickAutoResume() {
+        autoResumeTicks += 1
+        if autoResumeTicks > 40 {
+            stopAutoResumeWatchdog()
+            return
+        }
+        guard wasPlayingBeforeInterruption, current != nil else {
+            stopAutoResumeWatchdog()
+            return
+        }
+        if !isPlaying {
+            // 该播但没播：先把会话抢回来再续
+            Task { await resumeAfterInterruption(attempt: 0) }
+        } else if !playerNode.isPlaying {
+            // 界面显示在播、其实已经被系统静音成假播放：整条链路重建
+            rebuildAndResume()
+        } else {
+            // 真的出声了，收工
+            wasPlayingBeforeInterruption = false
+            stopAutoResumeWatchdog()
+        }
+    }
+
+    private func stopAutoResumeWatchdog() {
+        autoResumeTimer?.invalidate()
+        autoResumeTimer = nil
+        autoResumeTicks = 0
+        endRecoveryWindow()
+    }
+
+    /// 彻底重建播放链路：把会话重新激活，重新加载当前这首，再回到原进度
+    private func rebuildAndResume() {
+        guard let track = current else { return }
+        let position = elapsed
+        try? AVAudioSession.sharedInstance().setActive(true)
+        load(track)
+        if position > 0.5 {
+            seek(to: position)
+        }
+    }
+
     /// 中断结束后自动恢复播放；系统还没释放音频时会重试，必要时重建整条播放链路
     private func resumeAfterInterruption(attempt: Int) async {
         guard current != nil, !isPlaying else { return }
@@ -1028,10 +1105,12 @@ final class AudioEngine: NSObject, ObservableObject {
                     if self.isPlaying { self.pause() }
                 case .ended:
                     // 电话挂断 / 语音说完：自动接着播
+                    // v3.27：原来这里先 sleep 0.5 秒再恢复，App 在后台时这点时间足够被系统挂起，
+                    // 于是只能等用户切回 App 才出声；改成不等待 + 争取后台时间 + 看门狗反复确认
                     guard self.wasPlayingBeforeInterruption else { return }
-                    self.wasPlayingBeforeInterruption = false
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    self.beginRecoveryWindow()
                     await self.resumeAfterInterruption(attempt: 0)
+                    self.startAutoResumeWatchdog()
                 @unknown default:
                     break
                 }
@@ -1048,6 +1127,53 @@ final class AudioEngine: NSObject, ObservableObject {
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
             if reason == .oldDeviceUnavailable {
                 Task { @MainActor in self?.pause() }
+            }
+        })
+
+        // v3.27 别的 App 的音频（微信语音、视频）放完了：系统会通知我们把声音接回来。
+        // 微信发语音这条路径经常只走到这里、不送 interruption ended，所以必须有这一条。
+        observers.append(center.addObserver(
+            forName: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let raw = info[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt,
+                  let type = AVAudioSession.SilenceSecondaryAudioHintType(rawValue: raw),
+                  type == .end else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.current != nil else { return }
+                // 真在做声就什么都不用做
+                if self.isPlaying && self.playerNode.isPlaying { return }
+                if self.wasPlayingBeforeInterruption && !self.isPlaying {
+                    // 被打断后一直没接回来
+                    self.beginRecoveryWindow()
+                    await self.resumeAfterInterruption(attempt: 0)
+                    self.startAutoResumeWatchdog()
+                } else if self.isPlaying && !self.playerNode.isPlaying {
+                    // 界面显示在播、其实被别的 App 静音成了假播放
+                    self.rebuildAndResume()
+                    self.wasPlayingBeforeInterruption = true
+                    self.startAutoResumeWatchdog()
+                }
+                // 其余情况（用户自己按了暂停）一律不动，绝不自己出声
+            }
+        })
+
+        // v3.27 系统回收过音频资源（接完电话、长时间被打断后常见）：会话要重配，链路要重建
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.configureSession()
+                if self.wasPlayingBeforeInterruption, self.current != nil {
+                    self.rebuildAndResume()
+                    self.startAutoResumeWatchdog()
+                }
             }
         })
     }
