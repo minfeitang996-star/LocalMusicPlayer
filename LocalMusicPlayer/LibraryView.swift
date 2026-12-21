@@ -21,6 +21,8 @@ struct LibraryView: View {
     @State private var showFolderSheet = false
     @State private var showResumeCenter = false
     @State private var moveNotice: String? = nil
+    /// v3.26 多选删除确认
+    @State private var showDeleteSelectedConfirm = false
 
     var filteredTracks: [Track] {
         var list = library.tracks
@@ -77,6 +79,14 @@ struct LibraryView: View {
                 Button("全部删除", role: .destructive) {
                     engine.stop()
                     library.deleteAll()
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .confirmationDialog("删除选中的 \(selectedIDs.count) 首？文件会从手机里删掉，删了找不回来。",
+                                isPresented: $showDeleteSelectedConfirm,
+                                titleVisibility: .visible) {
+                Button("删除这 \(selectedIDs.count) 首", role: .destructive) {
+                    deleteSelectedTracks()
                 }
                 Button("取消", role: .cancel) {}
             }
@@ -402,6 +412,17 @@ struct LibraryView: View {
             }
             .buttonStyle(.plain)
 
+            // v3.26：勾选后直接删掉，不用一首一首长按
+            Button {
+                if !selectedIDs.isEmpty { showDeleteSelectedConfirm = true }
+            } label: {
+                Text("删除")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(selectedIDs.isEmpty ? Color.red.opacity(0.35) : Color.red)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedIDs.isEmpty)
+
             Button {
                 if !selectedIDs.isEmpty { showFolderSheet = true }
             } label: {
@@ -445,6 +466,20 @@ struct LibraryView: View {
     private func exitSelectMode() {
         selectMode = false
         selectedIDs.removeAll()
+    }
+
+    /// v3.26 删除勾选的歌：正在播的那首被删就先停，再批量删文件
+    private func deleteSelectedTracks() {
+        let choosing = library.tracks.filter { selectedIDs.contains($0.id) }
+        if let current = engine.current, choosing.contains(where: { $0.id == current.id }) {
+            engine.stop()
+        }
+        let count = library.deleteMany(choosing)
+        selectedIDs.removeAll()
+        selectMode = false
+        withAnimation(.easeOut(duration: 0.2)) {
+            moveNotice = count > 0 ? "已删除 \(count) 首" : "没有可删除的歌"
+        }
     }
 
     // MARK: 文件夹分类
@@ -613,7 +648,7 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white.opacity(0.5))
                     .padding(.top, 6)
-                Text("糖敏飞 v3.25（打开即续播）")
+                Text("糖敏飞 v3.26（多选删除+加台）")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.3))
             }
@@ -1023,7 +1058,7 @@ struct FolderSheet: View {
                     showBackupImporter = true
                 }
                 Button("清空整个音乐库", role: .destructive) { onDeleteAll() }
-                Text("当前版本 v3.25")
+                Text("当前版本 v3.26")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

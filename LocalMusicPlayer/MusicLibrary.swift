@@ -572,6 +572,23 @@ final class MusicLibrary: ObservableObject {
         refresh()
     }
 
+    /// v3.26 批量删除：多选后一次性删掉，返回实际删除的首数（纯新增，不影响单首删除）
+    @discardableResult
+    func deleteMany(_ tracks: [Track]) -> Int {
+        guard !tracks.isEmpty else { return 0 }
+        var count = 0
+        for track in tracks {
+            try? fileManager.removeItem(at: track.url)
+            favorites.remove(track.id)
+            assignments.removeValue(forKey: track.id)
+            count += 1
+        }
+        saveFavorites()
+        saveAssignments()
+        refresh()
+        return count
+    }
+
     // MARK: - 文件夹（元数据分组，不依赖移动文件，绝不会失败）
 
     /// 新建文件夹，返回实际使用的名字（空字符串表示名字不合法）
